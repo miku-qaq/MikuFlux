@@ -24,6 +24,8 @@ const empty = (s: string) => s || '?'
 const isCPU = (s: Span) => /(?:^|,)(?:cpu(?:_op)?|python_function)(?:,|$)/i.test(s.category)
 const ident = (s: Span) =>
   JSON.stringify([
+    s.track,
+    s.run,
     s.rank,
     s.pid,
     s.device,
@@ -77,7 +79,7 @@ export function traceGroups(events: Span[], lang: Lang) {
       : first.kernel
         ? 'Kernel'
         : (cpu ? 'CPU ' : '') + thread
-    const title = [rank, label].filter(Boolean).join(' · ')
+    const title = [first.run, rank, first.trackName || label].filter(Boolean).join(' · ')
     const sub = [
       process,
       !first.device && (z ? '未标设备' : 'No device ID'),
@@ -160,7 +162,7 @@ export function indexGroup(group: TraceGroup) {
           if (event.end <= cursor) continue
           lanes[channels.indexOf(event.kind)] = event
           if (!phase && labelledPhase(event)) phase = event
-          if (event.category !== 'user_annotation') child = event
+          if (event.category !== 'user_annotation' || event.module || event.expert) child = event
         }
       }
     }
@@ -168,7 +170,13 @@ export function indexGroup(group: TraceGroup) {
     const current = compute ?? comm ?? child ?? phase ?? kindPhase ?? other
     const detail =
       [computeLabel(compute), comm?.op].filter(Boolean).join(' + ') ||
-      (child && child !== phase ? child.name : phase ? '' : (current?.name ?? ''))
+      (child && child !== phase
+        ? child.expert
+          ? child.name + ' · E' + child.expert
+          : child.name
+        : phase
+          ? ''
+          : (current?.name ?? ''))
     const eventProgress = current ? (cursor - current.start) / (current.end - current.start) : 0
     return { group, current, lanes, progress, eventProgress, phase: phase?.op ?? '', detail }
   }

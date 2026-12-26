@@ -3,7 +3,27 @@ import { Components, Parts, plane, solid, canvasTexture, type Point, layout } fr
 
 type Layout = ReturnType<typeof layout>
 
-function solderMask({ width: w, depth: d, slots }: Layout) {
+// These are schematic positions, independent of the reported hardware tree.
+// On partial last rows keep the NIC in a gap between actual packages.
+export function boardPorts({ width, depth, slots, rows, cols }: Layout) {
+  const single = slots.length === 1
+  const front = slots.length - (rows - 1) * cols
+  const center = cols % 2 === 0 ? 0 : -2.3
+  const stagger = rows === 2 && front % 2 !== cols % 2
+  const cpu = {
+    x: single ? width / 2 - 1.03 : center,
+    z: single ? -0.78 : rows % 2 === 0 && !stagger ? 0 : -1.06,
+  }
+  const nic = {
+    x: single ? cpu.x : front === 1 ? -2.76 : front % 2 ? -2.3 : 0,
+    z: depth / 2 - (single ? 0.61 : 0.466),
+  }
+  return { single, cpu, nic }
+}
+
+function solderMask(grid: Layout) {
+  const { width: w, depth: d, slots } = grid
+  const { single, cpu, nic } = boardPorts(grid)
   const sx = Math.min(224, 3072 / w, 3072 / d)
   return canvasTexture(Math.round(w * sx), Math.round(d * sx), (ctx) => {
     ctx.scale(sx, sx)
@@ -71,6 +91,23 @@ function solderMask({ width: w, depth: d, slots }: Layout) {
       ctx.roundRect(x - 1.855, z - 1.558, 3.71, 3.116, 0.165)
       ctx.stroke()
     }
+    // Plated holes, fanout traces and static silkscreen only. None of the
+    // drawn marks encodes a traffic counter or connects a pair of endpoints.
+    for (const sign of [-1, 1]) {
+      const offset = single ? 0.47 : 0.346
+      const a = sign < 0 ? -Math.PI / 2 : Math.PI / 2
+      if (single || grid.rows > 1)
+        traces(cpu.x + sign * 0.26, cpu.z + sign * offset, a, 13, 0.032, single ? 0.55 : 0.46)
+      for (let i = 0; i < 10; i++) via(cpu.x + (i - 4.5) * 0.058, cpu.z + sign * (offset + 0.09), 0.018)
+      traces(nic.x + sign * 0.17, nic.z - 0.335, -Math.PI * 0.5, 5, 0.032, 0.455)
+    }
+    if (single) {
+      for (const x of [cpu.x - 0.723, cpu.x + 0.723])
+        for (let j = 0; j < 22; j++) via(x, cpu.z + 0.08 * j - 0.77, 0.021)
+      for (const sign of [-1, 1]) {
+        traces(cpu.x + sign * 0.23, 0.55, -Math.PI / 2, 8, 0.029, 0.38)
+      }
+    }
     for (const sign of [-1, 1]) {
       for (let i = 0; i < 4; i++) {
         ctx.fillStyle = '#2e484d'
@@ -78,11 +115,29 @@ function solderMask({ width: w, depth: d, slots }: Layout) {
         ctx.fillRect(sign * (w / 2 - 0.3 - 0.049 * i), -d / 2 + 0.56, 0.012, d - 1.12)
       }
     }
+    for (const { x, z } of slots) {
+      const sign = x >= 0 ? 1 : -1
+      const socket = edgePort(x, z, w, single)
+      ctx.save()
+      ctx.translate(socket.x + sign * 0.253, socket.z)
+      ctx.rotate((sign * Math.PI) / 2)
+      ctx.fillStyle = '#0a191f'
+      ctx.fillRect(-0.293, -0.121, 0.586, 0.242)
+      ctx.fillStyle = '#b2c8d5'
+      ctx.font = 'bold .152px monospace'
+      ctx.textAlign = 'center'
+      ctx.fillText('PCIe', 0, 0.056)
+      ctx.restore()
+    }
     ctx.fillStyle = '#0a191f'
     ctx.fillRect(-w / 2 + 0.63, d / 2 - 0.46, 1.17, 0.29)
     ctx.fillStyle = '#acbbc4'
     ctx.font = 'bold .135px monospace'
     ctx.fillText('MIKUFLUX', -w / 2 + 0.72, d / 2 - 0.253)
+    ctx.fillStyle = '#0a191f'
+    ctx.fillRect(w / 2 - 1.87, -d / 2 + 0.147, 1.23, 0.265)
+    ctx.fillStyle = '#b3c4ca'
+    ctx.fillText('LOGICAL', w / 2 - 1.46, -d / 2 + 0.341)
   })
 }
 
@@ -120,10 +175,13 @@ function shadow(width: number, depth: number) {
   return { mesh: plane(width * 1.26, depth * 1.26, -0.63, material), soft }
 }
 
-// CPU and network interface icons are schematic; no paths to them are inferred
-// from PCIe counters. For odd rows, the CPU sits in the central column gap.
+function edgePort(x: number, z: number, width: number, single: boolean) {
+  return { x: x + 2.15 * (x >= 0 ? 1 : -1), z: z + (!single && Math.abs(x) + 3 < width * 0.5 ? 0.688 : 0) }
+}
+
 export function board(grid: Layout) {
   const { width: w, depth: d, slots } = grid
+  const { cpu, nic, single } = boardPorts(grid)
   const base = new T.Group(),
     parts = new Parts(),
     metal = new Parts(),
@@ -137,9 +195,7 @@ export function board(grid: Layout) {
     .plate(0, 0, -0.092, w, d, 0.037, '#7d8f9b', 0.355)
   const sockets: Point[] = []
   for (const { x, z } of slots) {
-    const outward = x >= 0 ? 1 : -1
-    const px = x + 2.15 * outward
-    const pz = z + (Math.abs(x) + 3 < w * 0.5 ? 0.688 : 0)
+    const { x: px, z: pz } = edgePort(x, z, w, single)
     sockets.push({ x: px, z: pz })
     parts.plate(px, pz, 0.008, 0.16, 1.17, 0.122, '#0e161e')
     metal.plate(px, pz, 0.13, 0.11, 0.95, 0.022, '#5f6a78')
@@ -148,10 +204,14 @@ export function board(grid: Layout) {
     }
     for (const sign of [-1, 1]) {
       for (let i = 0; i < 4; i++) {
-        c.add(x + sign * 1.981, z + 0.79 + i * 0.132, 0.005, 0.198, 0.079, 0.057, '#171b22')
-        c.add(x + sign * 1.981, z - 0.79 - i * 0.132, 0.005, 0.198, 0.079, 0.057, '#151c23')
-        c.add(x + sign * 1.899, z + 0.79 + i * 0.132, 0.06, 0.029, 0.079, 0.009, '#abb1be')
-        c.add(x + sign * 2.057, z - 0.79 - i * 0.132, 0.06, 0.029, 0.079, 0.009, '#99a6ad')
+        for (const edge of [-1, 1]) {
+          const u = x + sign * 1.981,
+            v = z + edge * (0.79 + i * 0.132)
+          if (Math.abs(u - cpu.x) < 0.72 && Math.abs(v - cpu.z) < 0.53) continue
+          if (Math.abs(u - nic.x) < 0.51 && Math.abs(v - nic.z) < 0.31) continue
+          c.add(u, v, 0.005, 0.198, 0.079, 0.057, '#171b22')
+          c.add(u - sign * edge * 0.079, v, 0.06, 0.029, 0.079, 0.009, '#abb1be')
+        }
       }
     }
     for (let i = 0; i < 7; i++) {
@@ -224,33 +284,69 @@ export function board(grid: Layout) {
     )
   }
   circuit.receiveShadow = true
-  const label = (text: string, x: number, z: number, size: number) => {
-    const map = canvasTexture(128, 64, (ctx) => {
-      ctx.fillStyle = '#121923'
-      ctx.font = 'bold 44px monospace'
+  // A neutral engraved heat spreader above a thin carrier and contact ring.
+  // The ports remain unlit if system measurements are unavailable.
+  function mark(text: string, point: Point, height: number, size: number) {
+    const map = canvasTexture(192, 96, (ctx) => {
+      ctx.fillStyle = '#c7d8e3'
+      ctx.font = 'bold 72px monospace'
       ctx.textAlign = 'center'
-      ctx.fillText(text, 64, 47)
+      ctx.fillText(text, 96, 72)
     })
-    const m = plane(size, size * 0.5, 0.24, new T.MeshBasicMaterial({ map, transparent: true }))
-    m.position.set(x, 0.24, z)
+    const m = plane(
+      size,
+      size * 0.5,
+      height,
+      new T.MeshBasicMaterial({ map, transparent: true, depthWrite: false }),
+    )
+    m.position.set(point.x, height, point.z)
     base.add(m)
   }
-  if (grid.cols > 1 || grid.rows > 1) {
-    const x = grid.cols % 2 === 0 ? 0 : -2.3
-    const z = grid.rows % 2 === 0 ? 0 : -1
-    if (!slots.some((p) => Math.abs(p.x - x) < 1.92 && Math.abs(p.z - z) < 1.69)) {
-      parts.plate(x, z, 0.005, 0.9, 0.78, 0.11, '#10151a')
-      metal.plate(x, z, 0.11, 0.788, 0.707, 0.129, '#8997a4', 0.084, 0.036)
-      label('CPU', x, z, 0.632)
+  const u = cpu.x,
+    v = cpu.z,
+    k = single ? 1.36 : 1
+  parts
+    .plate(u, v, 0.003, 0.884 * k, 0.806 * k, 0.076, '#0c1419', 0.062)
+    .plate(u, v, 0.077, 0.835 * k, 0.748 * k, 0.034, '#195052', 0.057)
+    .plate(u, v, 0.105, 0.768 * k, 0.668 * k, 0.049, '#101c29', 0.058)
+  metal.plate(u, v, 0.151, 0.75 * k, 0.642 * k, 0.122, '#9bafbf', 0.068, 0.023)
+  parts.plate(u, v, 0.272, 0.688 * k, 0.516 * k, 0.016, '#202e3e', 0.048)
+  for (const sign of [-1, 1]) {
+    for (let i = 0; i < 14; i++) {
+      c.add(u + (i - 6.5) * 0.052 * k, v + sign * 0.354 * k, 0.112, 0.031 * k, 0.046 * k, 0.014, '#b89b69')
+      c.add(u + sign * 0.397 * k, v + (i - 6.5) * 0.044 * k, 0.112, 0.033 * k, 0.023 * k, 0.012, '#b49665')
+    }
+    for (let i = 0; i < 6; i++) {
+      c.add(u + (i - 2.5) * 0.084 * k, v + sign * 0.209 * k, 0.289, 0.051 * k, 0.013 * k, 0.005, '#7e929e')
     }
   }
-  const nic = { x: grid.cols % 2 === 0 ? 0 : w / 2 - 0.52, z: d / 2 - 0.43 }
-  parts.plate(nic.x, nic.z, 0.01, 0.663, 0.459, 0.1, '#0a1115')
-  metal.plate(nic.x, nic.z, 0.104, 0.59, 0.372, 0.134, '#788896')
-  label('NIC', nic.x, nic.z, 0.45)
+  mark('CPU', cpu, 0.296, 0.643 * k)
+  if (single) {
+    for (let j = 0; j < 6; j++) {
+      const x = u + (j - 2.5) * 0.148
+      c.add(x, v + 0.776, 0.006, 0.111, 0.164, 0.084, '#18212b')
+      c.add(x, v + 0.776, 0.089, 0.108, 0.072, 0.017, '#8294a0')
+    }
+  }
+  const nx = nic.x,
+    nz = nic.z,
+    q = single ? 1.21 : 1
+  parts
+    .plate(nx, nz, 0.006, 0.775 * q, 0.554 * q, 0.082, '#09212b')
+    .plate(nx, nz, 0.086, 0.715 * q, 0.501 * q, 0.053, '#111c24')
+  metal.plate(nx, nz, 0.137, 0.687 * q, 0.485 * q, 0.125, '#91a4b2', 0.035)
+  parts.plate(nx, nz - 0.014, 0.261, 0.642 * q, 0.391 * q, 0.013, '#172737', 0.035)
+  for (const sign of [-1, 1]) {
+    c.add(nx + sign * 0.164 * q, nz + 0.24 * q, 0.146, 0.245 * q, 0.028, 0.094, '#061114')
+    for (let j = 0; j < 5; j++)
+      c.add(nx + sign * 0.164 * q + (j - 2) * 0.038 * q, nz + 0.255 * q, 0.15, 0.021, 0.007, 0.042, '#ad905b')
+    for (let j = 0; j < 6; j++)
+      c.add(nx + sign * 0.31 * q, nz - (0.38 + j * 0.087) * q, 0.002, 0.08 * q, 0.039, 0.024, '#566a76')
+  }
+  mark('NIC', { x: nx, z: nz - 0.014 }, 0.28, 0.565 * q)
   const contact = shadow(w, d)
   base.add(contact.mesh, solid(parts.geometry()), solid(metal.geometry(), true), c.mesh(), circuit)
-  return { base, sockets, contact, nic }
+  return { base, sockets, contact, nic, cpu }
 }
 
 export function rack() {
@@ -265,7 +361,39 @@ export function rack() {
   metal
     .plate(0, 0, 0.738, 4, 2.39, 0.071, '#8393a3', 0.17)
     .plate(0, 0, 0.877, 3.62, 2.109, 0.038, '#667582', 0.142)
-  for (let i = 0; i < 47; i++) slats.add((i - 23) * 0.073, 1.19, 0.124, 0.037, 0.035, 0.5, '#080e14')
+  // Recessed grilles, slide rails and retention screws. Their appearance
+  // stays neutral: only the sampled chip planes and the NIC emit light.
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 19; i++) {
+      const x = side * (0.09 + i * 0.077)
+      slats.add(x, 1.19, 0.153, 0.043, 0.035, 0.432, '#080e14')
+      slats.add(x, 1.207, 0.374, 0.043, 0.013, 0.018, '#374554')
+    }
+    for (let i = 0; i < 12; i++) {
+      slats.add(1.988 * side, (i - 5.5) * 0.154, 0.169, 0.026, 0.105, 0.37, '#0a121b')
+      slats.add(1.645 * side, (i - 5.5) * 0.135, 0.977, 0.107, 0.041, 0.018, '#3a4b57')
+    }
+    slats.add(1.677 * side, 1.188, 0.123, 0.231, 0.049, 0.51, '#081119')
+    slats.add(1.677 * side, 1.22, 0.176, 0.133, 0.043, 0.398, '#687988')
+    slats.add(1.677 * side, 1.244, 0.224, 0.052, 0.012, 0.293, '#202e3d')
+    for (const end of [-1, 1]) {
+      const x = 1.873 * side,
+        z = 0.83 * end
+      metal.plate(x, z, 0.889, 0.119, 0.119, 0.033, '#748b9b', 0.032)
+      slats.add(x, z, 0.922, 0.078, 0.016, 0.004, '#161923')
+      for (let i = 0; i < 21; i++) {
+        slats.add(
+          side * (0.096 + i * 0.073),
+          end * 0.941,
+          0.977,
+          0.043,
+          0.076,
+          0.009,
+          i % 5 ? '#435365' : '#9a875f',
+        )
+      }
+    }
+  }
   const pick = new T.Mesh(new T.BoxGeometry(4, 1, 2.38))
   pick.position.y = 0.52
   pick.visible = false

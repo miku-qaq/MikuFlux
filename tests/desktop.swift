@@ -218,6 +218,53 @@ func verify(_ window: NSWindow, _ web: WKWebView) {
       await run(
         "JSON.stringify([window.qaErrors,document.querySelector('.vx-file-error')?.textContent])")
     }
+    await run("document.querySelector('.vx-source button').click()")
+    await wait(0.15)
+    await run("document.querySelector('.moe-replay').click()")
+    await wait(0.5)
+    let recorded = try? await web.evaluateJavaScript(
+      """
+      document.querySelectorAll('.fr-arcs g').length === 8
+      && document.querySelectorAll('.fr-targets > div').length === 4
+      && document.querySelector('.fr-key strong')?.textContent === '128'
+      && document.querySelector('nav [aria-current="page"]')?.dataset.page === 'trace'
+      && getComputedStyle(document.querySelector('nav [data-page="trace"]')).backgroundColor
+        !== getComputedStyle(document.querySelector('nav [data-page="overview"]')).backgroundColor
+      && document.querySelectorAll('.mf-trace-slot').length === 2
+      && !document.querySelector('.host .online, .demo') && !window.qaErrors.length
+      """)
+    if recorded as? Bool != true { failures += 1 }
+    log +=
+      "\(recorded as? Bool == true ? "PASS" : "FAIL") · measured two-rank MoE replay without SSH\n"
+    await snap("moe")
+    for kind in ["PP", "TP"] {
+      await run(
+        """
+        (() => {
+          const select = document.querySelector('.lab-example')
+          select.value = '\(kind)'
+          select.dispatchEvent(new Event('change', {bubbles:true}))
+        })()
+        """)
+      var ready = false
+      for _ in 0..<40 {
+        let check = try? await web.evaluateJavaScript(
+          """
+          document.querySelector('.ps-title')?.textContent.includes('\(kind)')
+          && document.querySelectorAll('.ps-call').length > 1
+          && document.querySelectorAll('.mf-trace-slot').length === 2
+          && !document.querySelector('.host .online, .demo') && !window.qaErrors.length
+          """)
+        if check as? Bool == true {
+          ready = true
+          break
+        }
+        await wait(0.1)
+      }
+      if !ready { failures += 1 }
+      log += "\(ready ? "PASS" : "FAIL") · measured \(kind) schedule in WKWebView\n"
+      await snap(kind.lowercased())
+    }
     try? log.write(
       to: root.appendingPathComponent("results.txt"), atomically: true, encoding: .utf8)
     print(log)

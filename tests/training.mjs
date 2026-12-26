@@ -18,3 +18,11 @@ for (const { phases } of steps) {
     assert.ok(trace.events.some((e) => e.op === kind && e.start >= phases[0].start && e.end <= phases[0].end))
 }
 console.log('PASS CPU training trace, 3 complete steps with attention, matrix products and no GPU kernels')
+for (let i = 1; i <= 3; i++) {
+  const spans = trace.events.filter((e) => e.step === String(i))
+  const parts = new Set(spans.map((e) => e.module).filter(Boolean))
+  assert.deepEqual([...parts], ['Embedding', 'Attention', 'FFN', 'Head'])
+  assert.equal(spans.find((e) => e.loss != null)?.loss, input.losses[i - 1])
+  assert.equal(spans.find((e) => e.name === 'GEMM gradient · Q')?.module, 'Attention')
+  assert.equal(spans.find((e) => e.name === 'GEMM gradient · FFN down')?.layer, '0')
+}

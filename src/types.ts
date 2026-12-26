@@ -61,6 +61,7 @@ export interface SystemStats {
 export interface Sample {
   host: string
   ts: number // unix ms
+  remoteTs?: number // Original host clock in milliseconds, never synthesized
   interval: number // seconds
   source: string
   user: string | null

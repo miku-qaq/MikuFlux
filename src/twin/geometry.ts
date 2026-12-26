@@ -8,12 +8,15 @@ export function layout(count: number, cluster = false) {
   const rows = Math.max(1, Math.ceil(count / cols))
   const dx = cluster ? 4.7 : 4.6,
     dz = cluster ? 3.8 : 3.75
+  // A single board has no gap between packages. Reserve a narrow service
+  // strip for the CPU and network port while keeping the GPU at full scale.
+  const service = !cluster && count === 1 ? 1.28 : 0
   const slots = Array.from({ length: count }, (_, i) => {
     const row = Math.floor(i / cols)
     const span = Math.min(cols, count - row * cols)
-    return { x: ((i % cols) - (span - 1) / 2) * dx, z: (row - (rows - 1) / 2) * dz }
+    return { x: ((i % cols) - (span - 1) / 2) * dx - service / 2, z: (row - (rows - 1) / 2) * dz }
   })
-  return { cols, rows, slots, width: cols * dx + 0.45, depth: rows * dz + 0.32 }
+  return { cols, rows, slots, width: cols * dx + 0.45 + service, depth: rows * dz + 0.32 }
 }
 
 // Batch a stack of milled plates into a single mesh. Each facet has a hard

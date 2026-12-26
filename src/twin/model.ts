@@ -104,6 +104,7 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
           u.gain.value = v == null ? studio[p.theme].missingGain : over ? 1.25 : 1
           u.glow.value = Number(p.settings.glow)
         })
+        link.mesh.visible = now?.system?.netTx != null || now?.system?.netRx != null
         link.update(now?.system?.netTx, now?.system?.netRx, dt, p.settings.glow)
       })
     })

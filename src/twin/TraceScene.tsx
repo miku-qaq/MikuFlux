@@ -9,6 +9,7 @@ import { traceStage } from './traceStage'
 import './traceScene.css'
 
 interface Props {
+  latest?: boolean
   events: Span[]
   cursor: number
   lang: Lang
@@ -36,12 +37,24 @@ function display(f: TraceFrame, z: boolean) {
           ? '无事件'
           : 'No event'
   const [compute, comm] = f.lanes
+  if (event.op === 'MoE Dispatch' && event.expert && event.peer)
+    return (
+      'E' +
+      event.expert +
+      ' → R' +
+      event.peer +
+      (event.tokens != null ? ' · ' + event.tokens + ' tokens' : '')
+    )
+  if (event.microbatch) {
+    const op = comm?.op === 'Send/Receive' ? comm.name.replace(/^Send\/Receive · /, '') : event.op
+    return op + ' · ' + (z ? '微批 ' : 'MB ') + event.microbatch
+  }
   if (compute || comm || (event.kind === 'other' && f.detail.length <= 28))
     return [f.phase, f.detail].filter(Boolean).join(' · ')
   return f.phase || f.detail || event.name
 }
 
-export function TraceScene({ events, cursor, lang, inspect, reduced }: Props) {
+export function TraceScene({ latest, events, cursor, lang, inspect, reduced }: Props) {
   const theme = useTheme()
   const z = lang === 'zh'
   const { groups, kinds: types, heading } = useMemo(() => traceGroups(events, lang), [events, lang])
@@ -94,7 +107,15 @@ export function TraceScene({ events, cursor, lang, inspect, reduced }: Props) {
     <section className="mf-trace-scene" data-surface={theme} style={{ background: studio[theme].backdrop }}>
       <div className="mf-trace-title">
         <Box size={16} />
-        <strong>{z ? '三维事件回放' : '3D event playback'}</strong>
+        <strong>
+          {latest
+            ? z
+              ? '最近完成的事件'
+              : 'Last completed event'
+            : z
+              ? '三维事件回放'
+              : '3D event playback'}
+        </strong>
         <span title={heading}>{heading}</span>
         {groups.length > perPage && (
           <div className="mf-trace-pages">

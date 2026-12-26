@@ -350,6 +350,10 @@ nav svg,
   width: 17px;
   height: 17px;
 }
+/* WKWebView can suspend color transitions when the window is occluded. */
+nav button {
+  transition: none;
+}
 nav button.current,
 nav button.current:hover {
   color: var(--active-text);

@@ -26,6 +26,11 @@ DerivedData/
 *.trace
 *.trace.json
 *.trace.json.gz
+*.pftrace
+*.pftrace.gz
+*.perfetto-trace
+*.perfetto-trace.gz
+events.jsonl
 *.mp4
 *.mov
 /docs/live-test.md

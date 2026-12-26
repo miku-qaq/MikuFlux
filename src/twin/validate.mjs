@@ -41,6 +41,10 @@ try {
   const result = await page.evaluate(async () => {
     const { engine } = await import('/src/twin/engine.ts')
     const { demoSample, servers } = await import('/src/demo.ts')
+    const { layout } = await import('/src/twin/geometry.ts')
+    const { boardPorts } = await import('/src/twin/board.ts')
+    const { crossLayer } = await import('/src/twin/transit.ts')
+    const { rig } = await import('/src/twin/camera.ts')
     const prototype = WebGL2RenderingContext.prototype
     const live = {}
     let allocations = 0
@@ -94,6 +98,67 @@ try {
       onSelect: () => {},
       onLink: () => {},
       onHost: () => {},
+    }
+    for (let count = 1; count <= 32; count++) {
+      const grid = layout(count)
+      const { cpu, nic, single } = boardPorts(grid)
+      for (const [port, w, d] of [
+        [cpu, single ? 0.61 : 0.442, single ? 0.55 : 0.403],
+        [nic, single ? 0.47 : 0.39, single ? 0.34 : 0.28],
+      ]) {
+        if (
+          Math.abs(port.x) + w > grid.width / 2 ||
+          Math.abs(port.z) + d > grid.depth / 2 ||
+          grid.slots.some((p) => Math.abs(port.x - p.x) < 1.775 + w && Math.abs(port.z - p.z) < 1.48 + d)
+        )
+          faults.push('CPU or NIC overlaps a GPU or board boundary: ' + count)
+      }
+    }
+    // Compare projected rack and board centers without waiting for wall-clock
+    // time. Test both projections, including a resize while entering a GPU.
+    for (const ortho of [false, true]) {
+      const server = { ...props, ortho }
+      const cluster = { ...server, cluster: true, sample: undefined }
+      const board = { grid: layout(4) },
+        racks = { grid: layout(cluster.hosts.length, true) }
+      let active = cluster,
+        model = racks
+      const camera = rig(
+        document.createElement('canvas'),
+        () => active,
+        () => model,
+        () => {},
+      )
+      camera.resize(900, 620, true)
+      camera.update(0, false)
+      const opening = crossLayer(cluster, server, racks, board)
+      const before = opening.source.clone().project(camera.camera())
+      active = server
+      model = board
+      camera.change('reset')
+      camera.fly(0.72, opening)
+      camera.update(0, false)
+      const after = opening.target.clone().project(camera.camera())
+      if (Math.hypot(before.x - after.x, before.y - after.y) > 1e-5)
+        faults.push('Projected host position jumped')
+      const start = camera.distance
+      camera.update(0.36, false)
+      const mid = camera.distance
+      camera.update(0.37, false)
+      if (!(start > mid && mid > camera.distance && camera.progress === 1))
+        faults.push('Invalid server transition')
+      active = { ...server, focused: true, selected: 2 }
+      camera.change('focus')
+      camera.update(0.24, false)
+      camera.resize(860, 630, true)
+      if (!(camera.progress > 0 && camera.progress < 1)) faults.push('Resize interrupted GPU focus')
+      camera.update(0.3, false)
+      const target = camera.distance
+      if (!(target < mid && camera.progress === 1)) faults.push('GPU focus was not completed')
+      active = { ...server, settings: { ...server.settings, reduced: true } }
+      camera.change('reset')
+      if (camera.progress !== 1 || target >= camera.distance) faults.push('Reduced motion animated GPU focus')
+      camera.dispose()
     }
     const doc = engine(root, props, (error) => faults.push(String(error)))
     const context = root.querySelector('canvas').getContext('webgl2')
@@ -233,6 +298,19 @@ try {
       await sync({})
       cycles.push(snapshot())
     }
+    // Let one real cross-fade run and interrupt another one. The outgoing
+    // scene must release its shadow map, color copy, geometry and every label.
+    const moving = { ...props.settings, animate: true }
+    for (const delay of [1000, 300]) {
+      await sync({ cluster: true, sample: undefined, settings: moving })
+      await new Promise((r) => setTimeout(r, delay))
+      if (snapshot().labels !== props.hosts.length) faults.push('Stale labels while crossing layers')
+      await sync({ settings: moving })
+      await new Promise((r) => setTimeout(r, delay))
+      await sync({ settings: { ...props.settings, reduced: true } })
+      if (context.getError() !== context.NO_ERROR) faults.push('Cross-layer GL error')
+      cycles.push(snapshot())
+    }
     await sync({ focused: true, settings: { ...props.settings, reduced: true } })
     if (
       [...root.querySelectorAll('.mf-chip-tag')].filter((t) => t.style.visibility === 'visible').length !== 1
@@ -264,7 +342,7 @@ try {
   assert.equal(result.after.VertexArray, 0)
   assert.equal(result.lost, true)
   for (const frames of Object.values(result.stats)) assert.ok(frames.length)
-  console.log('5 topology cycles passed. Context lost on disposal.')
+  console.log('5 topology cycles, 2 cross-layer cycles and camera checks passed. Context lost on disposal.')
 } finally {
   await browser?.close()
   await server?.close()

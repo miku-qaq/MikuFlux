@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 npm test
 bash tests/collector.sh
+bash tests/traceStream.sh
 bash tests/store.sh
 bash tests/training.sh
 node scripts/licenses.mjs --check
@@ -11,5 +12,6 @@ node tests/app.mjs
 node tests/appearance.mjs
 node tests/theme-views.mjs
 node tests/training-ui.mjs
+node tests/stream-ui.mjs
 node tests/bridge.mjs
 node src/twin/validate.mjs

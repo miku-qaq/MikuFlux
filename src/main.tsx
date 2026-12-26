@@ -75,6 +75,7 @@ function App() {
   const [fps, setFps] = useState(0)
   const trace = page === 'trace'
   const [openedTrace, setOpenedTrace] = useState(false)
+  const [streamPage, setStreamPage] = useState(false)
   const [hint, help] = useState(false)
   const [warning, warn] = useState('')
   const {
@@ -193,6 +194,7 @@ function App() {
     opening.current = false
     setArchiveEnd(undefined)
     setDemo(v)
+    setStreamPage(false)
     pick(v ? servers[0] : '')
     setPage(v ? 'twin' : 'overview')
   }
@@ -490,9 +492,13 @@ function App() {
             >
               <i className="dot" />
               {trace
-                ? z
-                  ? '本地分析'
-                  : 'Local analysis'
+                ? streamPage
+                  ? z
+                    ? '远程追踪'
+                    : 'Remote trace'
+                  : z
+                    ? '本地分析'
+                    : 'Local analysis'
                 : !live
                   ? playing
                     ? z
@@ -580,7 +586,29 @@ function App() {
                 <div className="training-pane" hidden={!trace}>
                   <Guard label={z ? '重试' : 'Retry'}>
                     <Suspense fallback={<div className="empty">MikuFlux</div>}>
-                      <Trace lang={lang} active={trace && visible} reduced={cfg.reduced || !cfg.animate} />
+                      <Trace
+                        lang={lang}
+                        active={trace && visible}
+                        reduced={cfg.reduced || !cfg.animate}
+                        remote={streamPage}
+                        setRemote={setStreamPage}
+                        connections={
+                          native && !demo
+                            ? {
+                                hosts,
+                                preferred: name,
+                                selected: trace,
+                                locate: (row, gpu) => {
+                                  pick(row.host)
+                                  setArchiveEnd(row.ts)
+                                  setName(row.host)
+                                  select(gpu ?? null, gpu != null)
+                                  seek(row.ts)
+                                },
+                              }
+                            : undefined
+                        }
+                      />
                     </Suspense>
                   </Guard>
                 </div>

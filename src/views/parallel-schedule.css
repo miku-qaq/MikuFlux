@@ -1,0 +1,246 @@
+.ps-root {
+  color: var(--muted);
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 9px 13px;
+  background: var(--vx-table-head, var(--panel));
+  font-size: 11px;
+}
+.ps-head,
+.ps-foot,
+.ps-pager,
+.ps-legend,
+.ps-legend span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.ps-root .ps-title {
+  color: var(--text);
+  gap: 6px;
+  font-weight: 550;
+  font-size: 12px;
+}
+.ps-title svg:first-child {
+  color: var(--teal);
+}
+.ps-title[aria-expanded='false'] svg:last-child {
+  transform: rotate(-90deg);
+}
+.ps-root .ps-head select,
+.ps-root .vx-segment {
+  min-height: 26px;
+  font-size: 11px;
+}
+.ps-root .ps-head select {
+  max-width: 212px;
+}
+.ps-root .ps-head .vx-segment button {
+  height: 21px;
+  padding-inline: 8px;
+}
+.ps-head small {
+  font-size: 11px;
+  margin-left: auto;
+}
+.ps-grid {
+  overflow: auto;
+  max-height: 218px;
+  scrollbar-width: thin;
+  margin: 7px 0 6px;
+  padding-right: 3px;
+}
+.ps-row {
+  display: grid;
+  grid-template-columns: 106px minmax(0, 1fr);
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+.ps-axis {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--vx-table-head, var(--panel));
+  height: 23px;
+}
+.ps-axis div {
+  position: relative;
+  height: 100%;
+}
+.ps-axis time {
+  position: absolute;
+  top: 3px;
+  font: 10.5px var(--mono);
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.ps-axis time:first-child {
+  transform: none;
+}
+.ps-axis time:last-child {
+  transform: translateX(-100%);
+}
+.ps-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 7px;
+}
+.ps-label b,
+.ps-label small {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font: 11px var(--mono);
+}
+.ps-label b {
+  color: var(--text);
+  font-weight: 500;
+}
+.ps-tracks {
+  position: relative;
+  background:
+    linear-gradient(to right, var(--line) 1px, transparent 1px) left/25% 100%,
+    var(--vx-surface, var(--bg));
+  box-shadow: inset -1px 0 var(--line);
+}
+.ps-track {
+  height: 24px;
+  position: relative;
+}
+.ps-root [data-kind='forward'] {
+  --ps-ink: var(--teal);
+}
+.ps-root [data-kind='backward'] {
+  --ps-ink: var(--blue);
+}
+.ps-root [data-kind='send'] {
+  --ps-ink: var(--purple);
+}
+.ps-root [data-kind='receive'] {
+  --ps-ink: var(--gold);
+}
+.ps-root [data-kind='exchange'] {
+  --ps-ink: var(--muted);
+}
+.ps-root [data-kind='collective'] {
+  --ps-ink: var(--purple);
+}
+.ps-root .ps-track .ps-call {
+  container: psbar / inline-size;
+  display: block;
+  position: absolute;
+  top: 3px;
+  height: 18px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 3px;
+  color: var(--ps-ink);
+  background: color-mix(in srgb, var(--ps-ink) 25%, var(--vx-surface, var(--bg)));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ps-ink) 50%, transparent);
+  font: 550 10px/18px var(--mono);
+  text-align: center;
+  white-space: nowrap;
+}
+.ps-root .ps-track .ps-call:is([aria-current], :hover, :focus-visible) {
+  background: var(--ps-ink);
+  color: var(--bg);
+  outline-offset: -1px;
+}
+.ps-call small {
+  display: none;
+  font: inherit;
+}
+.ps-cursor {
+  pointer-events: none;
+  position: absolute;
+  inset-block: 0;
+  width: 1px;
+  background: var(--text);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--panel) 50%, transparent);
+}
+.ps-foot {
+  min-height: 21px;
+  gap: 6px 14px;
+}
+.ps-legend {
+  gap: 10px;
+}
+.ps-legend span {
+  gap: 5px;
+}
+.ps-legend i {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--ps-ink);
+}
+.ps-foot > span {
+  margin-left: auto;
+}
+.ps-root .ps-inspect {
+  display: flex;
+  gap: 5px;
+  margin-left: auto;
+  min-width: 0;
+  max-width: 66%;
+  color: var(--text);
+  text-align: left;
+}
+.ps-inspect:hover {
+  color: var(--teal);
+}
+.ps-inspect svg {
+  flex: none;
+}
+.ps-inspect span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container psbar (width < 70px) {
+  .ps-call span {
+    display: none;
+  }
+  .ps-call small {
+    display: inline;
+    font-size: 10px;
+  }
+}
+@container psbar (width < 23px) {
+  .ps-call small {
+    display: none;
+  }
+}
+@container (max-width:855px) {
+  .ps-head small {
+    width: 100%;
+    font-size: 10.5px;
+  }
+  .ps-foot > span,
+  .ps-root .ps-inspect {
+    max-width: 100%;
+    width: 100%;
+    margin-left: 0;
+  }
+  .ps-foot {
+    min-height: 38px;
+  }
+}
+@container (max-width:530px) {
+  .ps-axis time:nth-child(even) {
+    display: none;
+  }
+  .ps-label {
+    display: block;
+  }
+  .ps-label b,
+  .ps-label small {
+    display: block;
+  }
+  .ps-row {
+    grid-template-columns: 80px minmax(0, 1fr);
+  }
+}

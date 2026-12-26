@@ -63,6 +63,9 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
   private var systemAppearance: String?
   private var appearanceObserver: NSKeyValueObservation?
   private var appearanceBootstrap: WKUserScript?
+  private lazy var stream = TraceStream(
+    probe: Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/trace_stream.py"),
+    emit: { [weak self] e in self?.send(e) })
   private lazy var collector = Collector { [weak self] event in
     guard let self else { return }
     if let sample = event["sample"] as? Object {
@@ -260,10 +263,12 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
   func applicationWillTerminate(_ notification: Notification) {
     appearanceObserver?.invalidate()
     historyRequest?.cancel()
+    stream.stop()
     collector.stopAll()
     storage.sync { db = nil }
   }
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    stream.stop()
     collector.stopAll()
     webView.reload()
   }
@@ -302,6 +307,10 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
     switch type {
     case "ready":
       send(["type": "aliases", "aliases": collector.aliases()])
+    case "traceStart":
+      guard let id = data["id"] as? Int, id > 0 else { return }
+      stream.start(host: host, id: id)
+    case "traceStop": stream.stop()
     case "trainLocal":
       // A fixed-size, opt-in run. No user code or remote commands.
       guard !trainingActive, let request = data["id"] as? Int else { return }
@@ -385,16 +394,36 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
       UNUserNotificationCenter.current().add(
         UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil),
         withCompletionHandler: nil)
-    case "save":
-      guard let text = data["text"] as? String else { return }
+    case "save", "saveRecorder":
+      let text: String
+      if type == "saveRecorder" {
+        guard let file = Bundle.main.url(forResource: "mikuflux_events", withExtension: "py"),
+          let contents = try? String(contentsOf: file, encoding: .utf8)
+        else {
+          send([
+            "type": "warning", "message": lang == "zh" ? "缺少内置记录器" : "Bundled recorder unavailable",
+          ])
+          return
+        }
+        text = contents
+      } else {
+        guard let contents = data["text"] as? String else { return }
+        text = contents
+      }
       let panel = NSSavePanel()
       panel.appearanceSource = window
-      panel.nameFieldStringValue =
-        data["training"] as? Bool == true
-        ? "MikuFlux-CPU.trace.json"
-        : "MikuFlux-" + (data["demo"] as? Bool == true ? "DEMO-" : "")
+      if type == "saveRecorder" {
+        panel.nameFieldStringValue = "mikuflux_events.py"
+      } else if data["stream"] as? Bool == true {
+        panel.nameFieldStringValue = "MikuFlux-stream.trace.json"
+      } else if data["training"] as? Bool == true {
+        panel.nameFieldStringValue = "MikuFlux-CPU.trace.json"
+      } else {
+        panel.nameFieldStringValue =
+          "MikuFlux-" + (data["demo"] as? Bool == true ? "DEMO-" : "")
           + String(Int(Date().timeIntervalSince1970))
           + (data["format"] as? String == "csv" ? ".csv" : ".json")
+      }
       panel.beginSheetModal(for: window) { result in
         if result == .OK, let url = panel.url {
           do { try text.write(to: url, atomically: true, encoding: .utf8) } catch {

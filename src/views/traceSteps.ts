@@ -15,7 +15,7 @@ export function trainingSteps(events: Span[]) {
     if (e.kernel || !e.pid || !e.tid) continue
     const marker = /^(?:Training[ _-]?Step|ProfilerStep|Step)[\s#:_-]*(\d+)$/i.exec(e.name)
     if (!marker && !/^(?:Forward|Backward|Optimizer[ ._-]Step(?:#.+)?)$/i.test(e.name)) continue
-    const key = JSON.stringify([e.rank, e.pid, e.tid, e.device])
+    const key = JSON.stringify([e.track, e.run, e.rank, e.pid, e.tid, e.device])
     const step = open.get(key)
     if (marker) {
       if (step && e.start < step.marker.end) {

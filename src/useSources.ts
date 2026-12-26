@@ -95,6 +95,9 @@ export function useSources(options: Options) {
       if (!active) return
       const o = opts.current
       switch (e.type) {
+        case 'traceStream':
+          window.dispatchEvent(new CustomEvent('mf-stream', { detail: e }))
+          break
         case 'training':
           window.dispatchEvent(new CustomEvent('mf-training', { detail: e }))
           break

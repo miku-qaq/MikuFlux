@@ -163,6 +163,13 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
   function hide() {
     root.style.visibility = line.style.visibility = marker.style.visibility = 'hidden'
   }
+  let opacity = 1
+  function fade(amount: number) {
+    if (amount === opacity) return
+    opacity = amount
+    root.style.opacity = line.style.opacity = marker.style.opacity = String(amount)
+    root.inert = amount < 0.5
+  }
   function dispose() {
     root.remove()
     line.remove()
@@ -182,6 +189,7 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
     data,
     place,
     hide,
+    fade,
     dispose,
   }
 }

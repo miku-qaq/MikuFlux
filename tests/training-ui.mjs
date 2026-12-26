@@ -122,6 +122,18 @@ try {
   await $('.vx-source button').click()
   await $('.training-start').waitFor()
   assert.equal(await graph.count(), 0)
+  const perfetto = Buffer.from('0a1040e8075a0b48015807ba010447454d4d0a0940ac1b5a0448025807', 'hex')
+  await input.setInputFiles([
+    { name: 'tiny.pftrace', mimeType: 'application/octet-stream', buffer: perfetto },
+    { name: 'same.perfetto-trace.gz', mimeType: 'application/gzip', buffer: gzipSync(perfetto) },
+  ])
+  await $('.trace-files summary').click()
+  assert.equal(await $('.trace-files tbody tr').count(), 2)
+  for (const cell of await $('.trace-files tbody tr td:nth-child(4)').allTextContents())
+    assert.match(cell, /2.5 µs/)
+  await $('.vx-events tbody tr button').first().click()
+  assert.match(await $('.vx-event').innerText(), /Track 7/)
+  console.log('PASS · Perfetto and compressed Perfetto in the file worker, selection preserves track IDs')
   assert.deepEqual(errors, [])
   console.log('PASS · independent rank traces, gzip, 16-file limit and preservation after failed import')
 } finally {

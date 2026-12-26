@@ -52,9 +52,17 @@
 
 [TraceWorkspace.tsx](../src/views/TraceWorkspace.tsx) 管理文件批次及当前视图，通过 [traceWorker.ts](../src/views/traceWorker.ts) 解析数据。每份文件独立保存有效事件与时间原点。训练、导入共享 [traceParser.ts](../src/views/traceParser.ts) 和 [traceGroups.ts](../src/twin/traceGroups.ts)。离开页面会释放 WebGL 上下文，当前记录保留在内存中，直到移除或替换。
 
+## 远程训练和硬件定位
+
+[TraceStream.swift](../native/TraceStream.swift) 为用户选择的别名单独开一个只读会话。固定的 [Python 读取器](../native/trace_stream.py) 轮询 JSONL，按节点和字段过滤。原生层再校验长度、速率、时间和字段，通过 `traceStream` 发送给 [RemoteTraining.tsx](../src/views/RemoteTraining.tsx)。订阅没有写入 SQLite 的路径。可选的训练端 [Recorder](../scripts/mikuflux_events.py) 由用户在自己的训练环境中调用。应用的保存按钮只复制随包提供的文件。
+
+[liveTrace.ts](../src/views/liveTrace.ts) 根据主机和请求编号过滤过期消息，按写入顺序保留 4,096 条，从中选择一次运行再按事件时间分析。冻结时保留独立快照。事件回放和实时跟随共用模型标注、路由、并行调度与损失组件。点击事件查看实际记录，点击主机采样定位到硬件历史。硬件匹配使用该主机的原始远端毫秒时间，排除模拟、时钟倒退、重复、未来及超过一个采样周期的记录。仅完整且唯一匹配的 NVIDIA GPU UUID 允许聚焦单卡。详见[录制说明](recording.md)。
+
+[perfetto.ts](../src/views/perfetto.ts) 由离线导入的 Worker 调用，先按文件大小和解压预算进行限制，再筛选可配对的 TrackEvent。每个文件独立分析。支持的轨道、驻留字符串和时钟见[二进制导入说明](perfetto.md)。
+
 ## 建议的后续工作
 
 1. 在用户选定的真实主机核对每卡 UUID、PCIe 单位、NVLink 拓扑和总量，记录驱动与设备版本、实际采样间隔以及采集开销。分别验证直连、交换网络、老驱动、MIG 和昇腾。
 2. 对长时运行增加 SQLite 分页、跨日选择与后台导出。评估多机 24 小时历史的内存上限、系统休眠恢复和多屏分辨率切换。
-3. 为 Perfetto 二进制、可靠的跨机时钟对齐和显式的 NCCL / CUPTI / DCGM 事件建立独立适配器。主动采集能力需要单独设计授权、开销和退出清理。
+3. 用生产记录验证并扩展 Perfetto 时钟支持，为跨机时钟对齐和显式的 NCCL / CUPTI / DCGM 事件建立独立适配器。主动采集能力需要单独设计授权、开销和退出清理。
 4. 正式分发前完成 Developer ID 签名和公证，评估最低系统版本和不同 Mac 上的渲染质量。

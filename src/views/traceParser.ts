@@ -1,3 +1,4 @@
+import { decodePerfetto } from './perfetto.ts'
 // Chrome Trace event timestamps and durations are in microseconds, even if
 // displayTimeUnit asks a viewer to format the axis in another unit.
 export type EventKind = 'compute' | 'communication' | 'phase' | 'other'
@@ -14,6 +15,19 @@ export interface Span {
   device: string
   stream: string
   kernel: boolean
+  track?: string
+  trackName?: string
+  step?: string
+  layer?: string
+  module?: string
+  expert?: string
+  peer?: string
+  group?: string
+  parallel?: string
+  microbatch?: string
+  run?: string
+  tokens?: number
+  loss?: number
 }
 export interface TraceData {
   events: Span[]
@@ -32,6 +46,30 @@ function label(...candidates: unknown[]) {
     if (typeof value === 'string' && value.trim()) return value.trim()
   }
   return ''
+}
+// Only copy scalar, explicit annotations. No ranks inferred from CPU threads,
+// CUDA ordinals, expert names or wall-clock coincidences.
+function annotations(args: Raw, run: unknown) {
+  const out: Partial<Span> = {}
+  for (const field of [
+    'step',
+    'layer',
+    'module',
+    'expert',
+    'peer',
+    'group',
+    'parallel',
+    'microbatch',
+    'run',
+  ] as const) {
+    const value = label(args[field], field === 'run' ? run : null)
+    if (value && value.length <= 256 && [...value].length <= 128 && !/[\x00-\x1f\x7f-\x9f]/.test(value))
+      out[field] = value
+  }
+  if (typeof args.tokens === 'number' && Number.isSafeInteger(args.tokens) && args.tokens >= 0)
+    out.tokens = args.tokens
+  if (typeof args.loss === 'number' && Number.isFinite(args.loss)) out.loss = args.loss
+  return out
 }
 const names: [RegExp, EventKind, string][] = [
   [/all[ _-]?reduce/i, 'communication', 'All-Reduce'],
@@ -85,6 +123,8 @@ export function parseTrace(data: unknown): TraceData {
     events.push({
       name,
       category,
+      ...(label(args.track_uuid) ? { track: label(args.track_uuid), trackName: label(args.track_name) } : {}),
+      ...annotations(args, source.run ?? root.run),
       kind,
       op,
       start,
@@ -144,7 +184,7 @@ export function overlap(events: Span[], begin = 0, end = Infinity) {
     const a = Math.max(begin, event.start)
     const b = Math.min(end, event.end)
     if (a >= b) continue
-    const key = JSON.stringify([event.rank, event.pid, event.device])
+    const key = JSON.stringify([event.run, event.rank, event.pid, event.device])
     let group = groups.get(key)
     if (!group) groups.set(key, (group = { compute: [], communication: [] }))
     union(group[event.kind], a, b)
@@ -175,6 +215,8 @@ export async function importTrace(file: File) {
 }
 export async function readTrace(file: File, budget: number) {
   if (file.size > fileLimit) throw new Error('large')
+  const binary = /\.(?:pftrace|perfetto-trace)(?:\.gz)?$/i.test(file.name)
+  const chunks: Uint8Array[] = []
   let text = ''
   let bytes = file.size
   if (file.name.toLowerCase().endsWith('.gz')) {
@@ -189,13 +231,30 @@ export async function readTrace(file: File, budget: number) {
         await reader.cancel()
         throw new Error('large')
       }
-      text += decoder.decode(value, { stream: true })
+      if (binary) chunks.push(value)
+      else text += decoder.decode(value, { stream: true })
     }
     bytes = length
     text += decoder.decode()
   } else {
     if (file.size > budget) throw new Error('large')
-    text = await file.text()
+    if (binary) chunks.push(new Uint8Array(await file.arrayBuffer()))
+    else text = await file.text()
+  }
+  if (binary) {
+    let raw = chunks[0] ?? new Uint8Array()
+    if (chunks.length > 1) {
+      raw = new Uint8Array(bytes)
+      let offset = 0
+      for (const chunk of chunks) {
+        raw.set(chunk, offset)
+        offset += chunk.byteLength
+      }
+    }
+    const result = decodePerfetto(raw)
+    const data = parseTrace(result)
+    data.skipped += result.skipped
+    return { data, bytes }
   }
   return { data: parseTrace(JSON.parse(text)), bytes }
 }

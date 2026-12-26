@@ -23,7 +23,9 @@ final class LocalTraining {
   private let inputs: [Int]
   private let positions: [Int]
   private var parameters = [Matrix]()
-  private var backward = [(String, () -> Void)]()
+  private var backward = [(String, String, () -> Void)]()
+  private var stepIndex = 0
+  private var module = ""
   private var velocity = [[Double]]()
   private var variance = [[Double]]()
   private var events = [Object]()
@@ -57,12 +59,18 @@ final class LocalTraining {
 
   private func timed<T>(_ name: String, _ category: String = "cpu_op", _ operation: () -> T) -> T {
     guard origin > 0 else { return operation() }
+    let component = module
     let start = DispatchTime.now().uptimeNanoseconds
     let value = operation()
     let finish = DispatchTime.now().uptimeNanoseconds
     if finish > start {
       // pid/tid identify the one logical lane in this file only.
+      var args: Object = ["step": stepIndex]
+      if !component.isEmpty { args["module"] = component }
+      if component == "Attention" || component == "FFN" { args["layer"] = 0 }
+      if name == "Next token cross entropy", let loss = value as? Double { args["loss"] = loss }
       events.append([
+        "args": args,
         "ph": "X", "cat": category, "pid": 1, "tid": 1, "name": name,
         "ts": Double(start - origin) / 1000, "dur": Double(finish - start) / 1000,
       ])
@@ -77,6 +85,7 @@ final class LocalTraining {
     }
     backward.append(
       (
+        module,
         "Embedding gradient",
         {
           for (row, index) in indices.enumerated() {
@@ -92,6 +101,7 @@ final class LocalTraining {
     for i in y.values.indices { y.values[i] = a.values[i] + b.values[i] }
     backward.append(
       (
+        module,
         "Residual gradient",
         {
           for i in y.values.indices {
@@ -120,6 +130,7 @@ final class LocalTraining {
     }
     backward.append(
       (
+        module,
         "GEMM gradient · " + name,
         {
           for i in 0..<a.rows {
@@ -159,6 +170,7 @@ final class LocalTraining {
     }
     backward.append(
       (
+        module,
         "LayerNorm gradient",
         {
           for row in 0..<a.rows {
@@ -178,6 +190,7 @@ final class LocalTraining {
     for i in y.values.indices { y.values[i] = tanh(a.values[i]) }
     backward.append(
       (
+        module,
         "Tanh gradient",
         {
           for i in y.values.indices { a.grad[i] += y.grad[i] * (1 - y.values[i] * y.values[i]) }
@@ -203,6 +216,7 @@ final class LocalTraining {
     }
     backward.append(
       (
+        module,
         causal ? "Attention · masked softmax gradient" : "Softmax gradient",
         {
           for row in 0..<a.rows {
@@ -221,9 +235,12 @@ final class LocalTraining {
     backward.removeAll(keepingCapacity: true)
     for m in parameters { m.grad = .init(repeating: 0, count: m.values.count) }
     let p = parameters
+    module = "Embedding"
+    defer { module = "" }
     let x = timed("Token + position embeddings") {
       add(gather(p[0], inputs), gather(p[1], positions))
     }
+    module = "Attention"
     let h = timed("LayerNorm") { normalize(x) }
     let attended = timed("Causal Attention") {
       let q = multiply(h, p[2], "Q")
@@ -234,11 +251,14 @@ final class LocalTraining {
       return multiply(multiply(weights, v, "AV"), p[5], "Projection")
     }
     let residual = add(x, attended)
+    module = "FFN"
     let ff = timed("MLP") {
       let transformed = multiply(normalize(residual), p[6], "FFN up")
       return multiply(activate(transformed), p[7], "FFN down")
     }
-    let logits = multiply(normalize(add(residual, ff)), p[8], "Readout")
+    let hidden = add(residual, ff)
+    module = "Head"
+    let logits = multiply(normalize(hidden), p[8], "Readout")
     return timed("Next token cross entropy") {
       let prob = softmax(logits, causal: false)
       var loss = 0.0
@@ -252,7 +272,11 @@ final class LocalTraining {
   }
 
   private func gradients() {
-    for (name, operation) in backward.reversed() { timed(name, "cpu_op", operation) }
+    for (component, name, operation) in backward.reversed() {
+      module = component
+      timed(name, "cpu_op", operation)
+    }
+    module = ""
     backward.removeAll(keepingCapacity: true)
   }
 
@@ -273,6 +297,7 @@ final class LocalTraining {
     origin = DispatchTime.now().uptimeNanoseconds
     var losses = [Double]()
     for step in 1...3 {
+      stepIndex = step
       timed("Training Step \(step)", "user_annotation") {
         let loss = timed("Forward", "user_annotation") { forward() }
         losses.append(loss)

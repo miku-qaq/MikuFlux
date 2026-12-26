@@ -7,7 +7,17 @@ export interface TrainingResult {
   losses: number[]
   traceEvents: unknown[]
 }
+export interface StreamMessage {
+  type: 'traceStream'
+  id: number
+  host: string
+  status: 'connecting' | 'waiting' | 'live' | 'reset' | 'error' | 'stopped'
+  reason?: string
+  events?: unknown[]
+  dropped?: number
+}
 export type Event =
+  | StreamMessage
   | { type: 'training'; id: number; result: TrainingResult }
   | { type: 'recent'; host: string; ts: number }
   | { type: 'aliases'; aliases: string[] }

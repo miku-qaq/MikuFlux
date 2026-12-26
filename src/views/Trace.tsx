@@ -6,6 +6,8 @@ import { useTheme } from '../theme'
 import { Empty } from './shared'
 import { overlap } from './traceParser'
 import type { EventKind, Span, TraceData } from './traceParser'
+import { annotation, type Timing } from './liveTrace'
+import HostSample from './HostSample'
 import TracePlayback from './TracePlayback'
 import './trace.css'
 
@@ -42,7 +44,10 @@ function names(list: Span[], field: 'rank' | 'device') {
 function laneName(e: Span) {
   const rank = e.rank ? 'R' + e.rank : 'P' + (e.pid || '?')
   const device = e.device ? ' · D' + e.device : ''
-  return rank + device + (e.stream ? ' · S' + e.stream : ' · T' + (e.tid || '?'))
+  if (e.track) return (e.trackName || 'Track ' + e.track) + ' · ' + rank
+  return (
+    (e.run ? e.run + ' · ' : '') + rank + device + (e.stream ? ' · S' + e.stream : ' · T' + (e.tid || '?'))
+  )
 }
 interface Lane {
   key: string
@@ -52,7 +57,7 @@ interface Lane {
 function getLanes(spans: Span[]) {
   const groups = new Map<string, Lane>()
   for (const e of spans) {
-    const key = JSON.stringify([e.rank, e.pid, e.device, e.stream, e.stream ? null : e.tid])
+    const key = JSON.stringify([e.track, e.run, e.rank, e.pid, e.device, e.stream, e.stream ? null : e.tid])
     let lane = groups.get(key)
     if (!lane) {
       lane = { key, label: laneName(e), spans: [] }
@@ -240,12 +245,18 @@ function Pager({
 }
 
 export default function TraceResult({
+  timing,
+  initialCursor,
+  initialSelection,
   data,
   lang,
   local,
   active,
   reduced,
 }: {
+  timing?: Timing
+  initialCursor?: number
+  initialSelection?: Span
   data: TraceData
   lang: Lang
   local: boolean
@@ -257,15 +268,17 @@ export default function TraceResult({
   const [rank, setRank] = useState('')
   const [device, setDevice] = useState('')
   const [q, setQuery] = useState('')
-  const [selection, setSelection] = useState<Span>()
-  const [playback, setPlayback] = useState(local)
+  const [selection, setSelection] = useState<Span | undefined>(initialSelection)
+  const [playback, setPlayback] = useState(!initialSelection && (local || initialCursor != null))
   const initial = useRef(local)
-  const bookmark = useRef<number | undefined>(undefined)
+  const bookmark = useRef<number | undefined>(initialCursor)
   useEffect(() => {
     initial.current = false
   }, [])
   const [range, setRange] = useState<Range>([0, data.duration])
-  const [page, setPage] = useState(0)
+  const [page, setPage] = useState(
+    initialSelection ? Math.max(0, Math.floor(data.events.indexOf(initialSelection) / pageSize)) : 0,
+  )
   const ranks = useMemo(() => names(data.events, 'rank'), [data])
   const devices = useMemo(() => names(data.events, 'device'), [data])
   const [start, end] = range
@@ -401,6 +414,8 @@ export default function TraceResult({
       <>
         {toolbar}
         <TracePlayback
+          timing={timing}
+          origin={data.origin}
           key={JSON.stringify([rank, device, start, end])}
           events={group}
           range={range}
@@ -451,6 +466,12 @@ export default function TraceResult({
             <X size={14} />
           </button>
           <strong>{selection.name}</strong>
+          {selection.track && (
+            <div>
+              Track {selection.track} {selection.trackName}
+            </div>
+          )}
+          {annotation(selection, z) && <div>{annotation(selection, z)}</div>}
           <div>
             {selection.category || '—'} · PID {selection.pid || '—'} · TID {selection.tid || '—'} · Rank{' '}
             {selection.rank || '—'}
@@ -462,6 +483,14 @@ export default function TraceResult({
             {time(selection.end - selection.start)}
           </div>
         </div>
+      )}
+      {timing && selection && (
+        <HostSample
+          source={timing}
+          lang={lang}
+          us={data.origin + selection.start}
+          devices={[selection.device]}
+        />
       )}
       <div className="vx-tools vx-event-tools">
         <label className="vx-query">

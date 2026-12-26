@@ -97,6 +97,7 @@ export default function Sidebar({
             title={z ? zh : en}
             key={k}
             data-page={k}
+            aria-current={page === k ? 'page' : undefined}
             className={page === k ? 'current' : ''}
             onClick={() => navigate(k)}
           >
@@ -206,7 +207,7 @@ export default function Sidebar({
       <div className="foot">
         <i className={'dot ' + (active ? 'online' : 'offline')} />
         <span>{demo ? (z ? '模拟数据' : 'Simulation') : active + (z ? ' 台已连接' : ' online')}</span>
-        <small>v0.3.0</small>
+        <small>v0.4.0</small>
       </div>
     </aside>
   )

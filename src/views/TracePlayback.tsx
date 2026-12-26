@@ -7,11 +7,19 @@ import { Empty } from './shared'
 import { overlap } from './traceParser'
 import type { EventKind, Span } from './traceParser'
 import { trainingSteps } from './traceSteps'
+import LossTrend from './LossTrend'
+import ParallelSchedule from './ParallelSchedule'
+import RouteMap from './RouteMap'
+import ModelFlow from './ModelFlow.tsx'
+import HostSample from './HostSample'
+import type { Timing } from './liveTrace'
 import StepProgress from './StepProgress'
 import TraceScene from '../twin/TraceScene'
 import './trace-playback.css'
 
 interface PlaybackProps {
+  timing?: Timing
+  origin: number
   visible: boolean
   reduced: boolean
   autoplay: boolean
@@ -122,6 +130,8 @@ function Bands({
 }
 
 export default function TracePlayback({
+  timing,
+  origin,
   events,
   range,
   selection,
@@ -242,6 +252,7 @@ export default function TracePlayback({
             </option>
           ))}
         </select>
+        <LossTrend events={events} lang={lang} cursor={cursor} seek={seek} />
         <span>
           {z ? '拖动时间线定位 · 方向键逐事件跳转' : 'Drag to seek · Arrow keys step through events'}
         </span>
@@ -250,6 +261,12 @@ export default function TracePlayback({
         <TraceScene events={events} cursor={cursor} lang={lang} inspect={inspect} reduced={reduced} />
       )}
       <StepProgress steps={steps} cursor={cursor} lang={lang} format={formatTime} seek={seek} />
+      <ParallelSchedule {...{ events, range, cursor, lang, seek, inspect }} />
+      <RouteMap events={events} cursor={cursor} lang={lang} seek={seek} />
+      <ModelFlow events={events} cursor={cursor} lang={lang} seek={seek} inspect={inspect} />
+      {timing && (
+        <HostSample source={timing} us={origin + cursor} lang={lang} devices={active.map((e) => e.device)} />
+      )}
       <div className="tp-map">
         <div className="tp-lanes">
           {index.lanes.map((kind) => (

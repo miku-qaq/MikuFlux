@@ -4,6 +4,7 @@ import { environment } from './geometry'
 import { projectLabels } from './labels'
 import { studio } from './palette'
 import { buildModel, topology } from './model'
+import { crossLayer, transit } from './transit'
 import type { TwinProps } from '../types'
 
 export function engine(
@@ -89,6 +90,14 @@ export function engine(
     () => graph,
     wake,
   )
+  let crossing: ReturnType<typeof transit> | undefined
+  function finishCrossing() {
+    if (!crossing) return
+    crossing.dispose()
+    crossing = undefined
+    view.settle()
+    refreshLabels = true
+  }
   function resolution() {
     screenRatio = window.devicePixelRatio
     const cap = { low: 1, balanced: 1.7, high: 2.35 }[p.settings.quality]
@@ -126,13 +135,18 @@ export function engine(
     const dt = last ? Math.min((now - last) / 1000, 0.08) : 1 / 60
     const cameraMoved = view.update(dt, p.orbit && moving)
     if (!force && !cameraMoved && !moving) return
+    if (view.progress >= 1) finishCrossing()
     last = now
     if (moving) time += dt
     const blend = jump || !moving ? 1 : 1 - Math.exp(-8 * dt)
     graph.update(time, moving ? dt : 0, blend, hover, p.settings.quality !== 'low' || view.distance < 14)
-    if (cameraMoved || refreshLabels)
+    if (cameraMoved || refreshLabels) {
       projectLabels(graph.labels, view.camera(), width, height, p.focused, p.cluster)
-    if (force || cameraMoved || moving) renderer.render(scene, view.camera())
+      const visibility = T.MathUtils.smoothstep(view.progress, 0.66, 0.94)
+      for (const label of graph.labels) label.fade(visibility)
+    }
+    if (crossing) crossing.draw(view.progress)
+    else renderer.render(scene, view.camera())
     if (!presented) {
       presented = true
       // Defer the overlay removal until the WebGL canvas has had a compositing pass.
@@ -178,6 +192,7 @@ export function engine(
     )
   }
   function hoverAt(event?: PointerEvent) {
+    if (crossing && view.progress < 0.68) return
     if (event?.buttons) {
       canvas.style.cursor = 'grabbing'
       return
@@ -191,7 +206,7 @@ export function engine(
   }
   const leave = () => hoverAt()
   function click(e: MouseEvent) {
-    if (view.dragging) return
+    if (view.dragging || (crossing && view.progress < 0.68)) return
     const action = hit(e)
     if (!action) {
       if (!p.cluster) p.onSelect(null)
@@ -202,6 +217,7 @@ export function engine(
     if (action.type === 'link') p.onLink(p.sample!.links[action.key])
   }
   function visible() {
+    finishCrossing()
     cancelAnimationFrame(frame)
     frame = 0
     first = force = jump = true
@@ -219,12 +235,26 @@ export function engine(
     if (old.theme !== p.theme) lighting()
     const sig = topology(p)
     const changed = sig !== signature
+    if (
+      changed ||
+      old.camera.id !== p.camera.id ||
+      old.ortho !== p.ortho ||
+      p.settings.reduced ||
+      !p.settings.animate
+    )
+      finishCrossing()
+    let anchor
     if (changed) {
-      graph.dispose()
+      const previous = graph
       graph = buildModel(parent, () => p)
+      if (presented && !document.hidden && !p.settings.reduced && p.settings.animate)
+        anchor = crossLayer(old, p, previous, graph)
+      if (anchor) crossing = transit(renderer, scene, previous, view.camera(), anchor)
+      else previous.dispose()
       scene.add(graph.root)
       signature = sig
       hover = undefined
+      canvas.style.cursor = 'grab'
       jump = true
     }
     if (changed || old.settings.shadows !== p.settings.shadows) shadows()
@@ -232,7 +262,10 @@ export function engine(
       adaptive = 1
       resolution()
     }
-    if (old.camera.id !== p.camera.id) view.change(p.camera.action)
+    if (anchor) {
+      view.change(p.focused ? 'focus' : 'reset')
+      view.fly(0.72, anchor)
+    } else if (old.camera.id !== p.camera.id) view.change(p.camera.action, changed)
     else if (p.ortho !== old.ortho) view.change(view.preset, true)
     else if (changed || p.focused !== old.focused || (p.focused && p.selected !== old.selected))
       view.change(p.focused ? 'focus' : 'reset', changed)
@@ -269,6 +302,7 @@ export function engine(
     canvas.removeEventListener('pointerleave', leave)
     canvas.removeEventListener('click', click)
     view.dispose()
+    finishCrossing()
     graph.dispose()
     key.shadow.dispose()
     sky.dispose()

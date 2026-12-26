@@ -6,6 +6,7 @@ const fov = 28,
   half = Math.tan((fov * Math.PI) / 360)
 const standard = { az: 0.463, elevation: 0.683 }
 type View = { az: number; elevation: number; distance: number; center: T.Vector3 }
+export type FrameChange = { source: T.Vector3; target: T.Vector3; ratio: number }
 
 /** Keep every corner inside a safe screen area, including the near-side
  * perspective expansion. Orthographic and perspective modes share the
@@ -20,6 +21,7 @@ export function rig(
   const ortho = new T.OrthographicCamera(-1, 1, 1, -1, 0.05, 750)
   const current: View = { ...standard, distance: 24, center: new T.Vector3() }
   const goal: View = { ...standard, distance: 24, center: new T.Vector3() }
+  let flight: { from: View; pivot: T.Vector3; elapsed: number; duration: number } | undefined
   let width = 1,
     height = 1,
     dirty = true,
@@ -86,8 +88,33 @@ export function rig(
     }
     return { d, offset: right.multiplyScalar(dx).addScaledVector(up, dy) }
   }
-  function change(action: CameraAction, instant = false) {
+  function fly(duration: number, frame?: FrameChange) {
+    if (frame) {
+      current.center.sub(frame.source).multiplyScalar(frame.ratio).add(frame.target)
+      current.distance *= frame.ratio
+    }
+    const pivot = frame && frame.ratio > 1 ? frame.target : props().focused ? goal.center : current.center
+    flight = {
+      from: { ...current, center: current.center.clone() },
+      pivot: pivot.clone(),
+      elapsed: 0,
+      duration,
+    }
+    dirty = true
+    wake()
+  }
+  function settle() {
+    flight = undefined
+    current.az = goal.az
+    current.elevation = goal.elevation
+    current.distance = goal.distance
+    current.center.copy(goal.center)
+    dirty = true
+  }
+  function change(action: CameraAction, instant = false, resizing = false) {
     const p = props()
+    const focus = preset === 'focus' || action === 'focus'
+    if (!resizing) flight = undefined
     if (action === 'in' || action === 'out') {
       goal.distance = T.MathUtils.clamp(goal.distance * (action === 'in' ? 0.805 : 1.241), 3.3, 300)
     } else {
@@ -104,12 +131,8 @@ export function rig(
       goal.distance = d
       goal.center.set(slot?.x ?? 0, slot ? 0.3 : 0, slot?.z ?? 0).add(offset)
     }
-    if (instant) {
-      current.az = goal.az
-      current.elevation = goal.elevation
-      current.distance = goal.distance
-      current.center.copy(goal.center)
-    }
+    if (instant || p.settings.reduced) settle()
+    else if (!resizing && focus && action !== 'in' && action !== 'out') fly(0.5)
     dirty = true
     wake()
   }
@@ -118,22 +141,44 @@ export function rig(
     height = Math.max(h, 1)
     perspective.aspect = width / height
     perspective.updateProjectionMatrix()
-    change(props().focused ? 'focus' : preset, instant)
+    change(props().focused ? 'focus' : preset, instant && !flight, true)
   }
   function update(seconds: number, orbit: boolean) {
-    if (orbit && pointer === undefined) goal.az += seconds * 0.139
+    if (orbit && pointer === undefined && !flight) goal.az += seconds * 0.139
     const motion = props().settings.reduced ? 1 : 1 - Math.exp(-seconds * (pointer === undefined ? 9 : 31))
     const moving =
       dirty ||
+      !!flight ||
       Math.abs(current.az - goal.az) > 0.00015 ||
       Math.abs(current.distance - goal.distance) > 0.001 ||
       Math.abs(current.elevation - goal.elevation) > 0.0001 ||
       current.center.distanceToSquared(goal.center) > 0.000001
     if (!orbit && !moving) return false
-    current.az = T.MathUtils.lerp(current.az, goal.az, motion)
-    current.elevation = T.MathUtils.lerp(current.elevation, goal.elevation, motion)
-    current.distance = T.MathUtils.lerp(current.distance, goal.distance, motion)
-    current.center.lerp(goal.center, motion)
+    if (flight) {
+      const { from, pivot, duration } = flight
+      flight.elapsed += seconds
+      const t = T.MathUtils.smoothstep(flight.elapsed, 0, duration)
+      if (t >= 1 || props().settings.reduced) settle()
+      else {
+        current.az = T.MathUtils.lerp(from.az, goal.az, t)
+        current.elevation = T.MathUtils.lerp(from.elevation, goal.elevation, t)
+        // Interpolate projected offsets and log distance. The chosen rack
+        // remains in view as the server board takes its place, at any zoom.
+        current.distance = from.distance * Math.pow(goal.distance / from.distance, t)
+        const a = ((1 - t) * current.distance) / from.distance,
+          b = (t * current.distance) / goal.distance
+        current.center
+          .copy(from.center)
+          .multiplyScalar(a)
+          .addScaledVector(goal.center, b)
+          .addScaledVector(pivot, 1 - a - b)
+      }
+    } else {
+      current.az = T.MathUtils.lerp(current.az, goal.az, motion)
+      current.elevation = T.MathUtils.lerp(current.elevation, goal.elevation, motion)
+      current.distance = T.MathUtils.lerp(current.distance, goal.distance, motion)
+      current.center.lerp(goal.center, motion)
+    }
     const cam = camera()
     const { back } = axes(current.az, current.elevation)
     cam.position.copy(current.center).addScaledVector(back, current.distance)
@@ -166,6 +211,7 @@ export function rig(
     lastY = e.clientY
     if (Math.hypot(e.clientX - downX, e.clientY - downY) > 3) dragging = true
     if (!dragging) return
+    if (flight) settle()
     if (pan) {
       const { right, up } = axes(goal.az, goal.elevation),
         step = (goal.distance * 2 * half) / height
@@ -181,6 +227,7 @@ export function rig(
   }
   function wheel(e: WheelEvent) {
     e.preventDefault()
+    if (flight) settle()
     if (e.shiftKey || (!e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 0.65)) {
       goal.az += e.deltaX * 0.0042
       goal.elevation = T.MathUtils.clamp(goal.elevation - e.deltaY * 0.003, 0.085, 1.5707)
@@ -212,6 +259,11 @@ export function rig(
   return {
     camera,
     change,
+    fly,
+    settle,
+    get progress() {
+      return flight ? flight.elapsed / flight.duration : 1
+    },
     resize,
     update,
     dispose,
