@@ -5,7 +5,7 @@ import { Select } from '../ui'
 import type { Lang, Sample, Observation } from '../types'
 import { useTheme } from '../theme'
 import JobScene from '../twin/JobScene'
-import { recentJob, type Job, type Point } from './jobs'
+import { recentJob, stepRate, type Job, type Point } from './jobs'
 import './job-twin.css'
 
 interface Props {
@@ -138,6 +138,11 @@ function Details({
 }) {
   const { process: p, observation: o } = job
   const points = useMemo(() => recentJob(history, sample, job), [history, sample, job])
+  const rate = stepRate(points, sample.remoteTs)
+  const age =
+    o.logAt != null && sample.remoteTs != null ? Math.floor((sample.remoteTs - o.logAt) / 1000) : undefined
+  const steps = points.filter((p) => p.step != null)
+  const previous = steps.findLast((p) => p.step !== o.step)
   const params = configRows(o, z).filter(([, v]) => v != null)
   const own = o.scope === 'owner'
   const stats = { points, end: sample.ts, seek, z, unit: '%' }
@@ -205,7 +210,38 @@ function Details({
             </span>
           </div>
           {o.total != null && <progress value={o.step} max={o.total} />}
+          {age != null && age >= 60 && (
+            <div className="jt-aged">
+              {z
+                ? '日志已有 ' + Math.floor(age / 60) + ' 分钟未更新'
+                : 'Last log write ' + Math.floor(age / 60) + ' min ago'}
+            </div>
+          )}
           <Trend {...stats} field="loss" label="Loss" now={o.loss} unit="" color="var(--teal)" />
+          {(previous || rate != null) && (
+            <div className="jt-step-nav">
+              {previous && (
+                <button
+                  title={z ? '跳到上一次观测到的不同步号' : 'Inspect previous distinct step'}
+                  onClick={() => seek(previous.ts)}
+                >
+                  <ArrowLeft size={12} /> Step {previous.step}
+                </button>
+              )}
+              {rate != null && (
+                <span
+                  className="jt-rate"
+                  title={
+                    z
+                      ? '按近一分钟内不同步号对应的日志文件修改时间估算，可能受缓冲影响。'
+                      : 'Estimated from log file updates in the last minute. Buffering may affect this value.'
+                  }
+                >
+                  ≈ {Number(rate.toPrecision(3))} {z ? '步/分' : 'steps/min'}
+                </span>
+              )}
+            </div>
+          )}
           {o.lr != null && (
             <div className="jt-row">
               <span>{z ? '学习率' : 'Learning rate'}</span>

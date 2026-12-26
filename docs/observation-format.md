@@ -15,25 +15,25 @@ python pretrain_gpt.py --num-layers 32 --hidden-size 4096 --num-attention-heads 
 ```
 
 - **启动入口**。根据可执行文件、Python 脚本入口或 `python -m` 模块识别 `Megatron`、`DeepSpeed`、`torchrun`、`Transformers`、`Accelerate`、`PyTorch`。例如 `torch.distributed.run` 显示为 torchrun，`run_clm.py` 显示为 Transformers。入口优先，未识别时可用启用的 `--deepspeed` 标记。普通 Python 进程本身不能证明框架。
-- **模型族**。只读取 `--model`、`--model-name`、`--model-type`、`--model-id`、`--model-path`、`--model-family`、`--model-name-or-path`、`--pretrained-model-name-or-path`、`--hf-model-name-or-path`、`--hf-model-id`、`--base-model`、`--arch`、`--architecture` 的值。路径只检查最后一段。识别范围为 Llama、Qwen、Mixtral、Mistral、GPT、BERT、DeepSeek、T5、Gemma、Falcon、Baichuan、Bloom、GLM、OPT、ViT、ResNet 和 Stable Diffusion。没有显式模型选项时，`pretrain_gpt.py`、`pretrain_bert.py`、`pretrain_t5.py` 提供入口级的 GPT、BERT、T5 分类。模型族只是名称线索，不会把名称中的规模数字换成参数量、层数或专家数。
+- **模型族**。只读取 `--model`、`--model-name`、`--model-type`、`--model-id`、`--model-path`、`--model-family`、`--model-name-or-path`、`--pretrained-model-name-or-path`、`--hf-model-name-or-path`、`--hf-model-id`、`--base-model`、`--base-model-name-or-path`、`--hf-model-name`、`--hf-model`、`--model.name`、`--arch`、`--architecture` 的值。路径只检查最后一段。识别范围为 Llama、Qwen、Mixtral、Mistral、GPT、BERT、DeepSeek、T5、Gemma、Falcon、Baichuan、Bloom、GLM、OPT、ViT、ResNet 和 Stable Diffusion。没有显式模型选项时，`pretrain_gpt.py`、`pretrain_bert.py`、`pretrain_t5.py` 提供入口级的 GPT、BERT、T5 分类。模型族只是名称线索，不会把名称中的规模数字换成参数量、层数或专家数。
 
 以下选项省略前缀 `--`。数值只接受正十进制整数。多个别名给出矛盾值或其中一项无效时，省略该字段，保留其他独立字段。
 
 | 输出 | 支持的选项 |
 |---|---|
 | 层数 `layers` | `num-layers`、`num-hidden-layers`、`n-layer`、`n-layers` |
-| 隐藏宽度 `hidden` | `hidden-size`、`d-model`、`n-embd` |
-| 注意力头数 `heads` | `num-attention-heads`、`num-heads`、`n-head`、`n-heads` |
-| 专家数 `experts` | `num-experts`、`num-local-experts`、`n-routed-experts` |
-| 序列配置 `seq` | `seq-length`、`sequence-length`、`seq-len`、`max-seq-length`、`max-seq-len`、`model-max-length`、`block-size`、`cutoff-len` |
-| 张量并行 `tp` | `tensor-model-parallel-size`、`tensor-parallel-size`、`tp-size`、`tp` |
-| 流水线并行 `pp` | `pipeline-model-parallel-size`、`pipeline-parallel-size`、`pp-size`、`pp` |
-| 数据并行 `dp` | `data-parallel-size`、`data-parallel-world-size`、`dp-size`、`dp` |
-| 专家并行 `ep` | `expert-model-parallel-size`、`expert-parallel-size`、`ep-size`、`ep` |
-| 上下文并行 `cp` | `context-parallel-size`、`cp-size`、`cp` |
-| 批量配置 `batch` | `global-batch-size`、`train-batch-size`、`batch-size` |
+| 隐藏宽度 `hidden` | `hidden-size`、`d-model`、`n-embd`、`model-dim` |
+| 注意力头数 `heads` | `num-attention-heads`、`num-heads`、`n-head`、`n-heads`、`attention-heads` |
+| 专家数 `experts` | `num-experts`、`num-local-experts`、`n-routed-experts`、`moe-num-experts`、`num-moe-experts` |
+| 序列配置 `seq` | `seq-length`、`sequence-length`、`seq-len`、`max-seq-length`、`max-seq-len`、`model-max-length`、`block-size`、`cutoff-len`、`seqlen`、`max-seqlen`、`max-sequence-length`、`training.seq-len` |
+| 张量并行 `tp` | `tensor-model-parallel-size`、`tensor-parallel-size`、`tp-size`、`tp`、`tensor-parallel-degree`、`parallelism.tensor-parallel-degree` |
+| 流水线并行 `pp` | `pipeline-model-parallel-size`、`pipeline-parallel-size`、`pp-size`、`pp`、`pipeline-parallel-degree`、`parallelism.pipeline-parallel-degree` |
+| 数据并行 `dp` | `data-parallel-size`、`data-parallel-world-size`、`dp-size`、`dp`、`data-parallel-degree` |
+| 专家并行 `ep` | `expert-model-parallel-size`、`expert-parallel-size`、`ep-size`、`ep`、`expert-parallel-degree`、`parallelism.expert-parallel-degree` |
+| 上下文并行 `cp` | `context-parallel-size`、`cp-size`、`cp`、`context-parallel-degree`、`parallelism.context-parallel-degree` |
+| 批量配置 `batch` | `global-batch-size`、`train-batch-size`、`batch-size`、`training.global-batch-size` |
 
-隐藏宽度、序列配置和批量上限为 2³⁰，其他整数配置上限为 65,536。各项按原标记记录。例如本地专家数不会乘以并行度，序列上限无法证明每条输入的实际长度。批量的具体含义取决于训练程序。微批和每设备批量不用于推算全局批量。不会从 `world_size` 或 `nproc_per_node` 推算并行策略。
+隐藏宽度、序列配置和批量上限为 2³⁰，其他整数配置上限为 65,536。各项按原标记记录。例如 `--parallelism.tensor_parallel_degree=2` 可识别为张量并行度 2，数据并行分片数、复制数和路由 top-k 不用于反推并行度或专家数。本地专家数不会乘以并行度，序列上限无法证明每条输入的实际长度。批量的具体含义取决于训练程序。微批和每设备批量不用于推算全局批量。不会从 `world_size` 或 `nproc_per_node` 推算并行策略。
 
 ## 日志进度
 
@@ -47,14 +47,16 @@ iteration  7/ 100 | consumed samples: 224 | learning rate: 2.0E-05 | lm loss: 3.
 {'global_step': 9, 'loss': 3.08, 'grad_norm': 0.6, 'learning_rate': 2e-05, 'epoch': 0.2}
 {"current_steps":10,"total_steps":100,"loss":3.05,"lr":0.00002}
 Epoch 1/2, Step [11/100] - Loss: 3.01 - LR: 2e-5
+[rank0]: {'train/global_step': 12, 'train/loss': 3.0, 'train/learning_rate': 2e-5}
+[Epoch 1/2][Step 13/100]: Loss 2.99 (3.04) | LR: 0.00002
 ```
 
-从末尾向前选择最近一条可识别的完整记录。**必须在该行明确写出步号**。其余字段只从同一行提取，不从前一行补损失、学习率或总步数。只有 epoch 和 loss 的 Trainer 输出无法匹配到具体一步。显式标明验证、评估或测试的行会被跳过。遇到多个步号、重复指标、总步数小于当前步号等冲突时，放弃该条记录。
+从末尾向前选择最近一条可识别的完整记录。**必须在该行明确写出步号**。其余字段只从同一行提取，不从前一行补损失、学习率或总步数。只有 epoch 和 loss 的 Trainer 输出无法匹配到具体一步。单独的进度条、未标明 step 或 iteration 的 `Epoch: [2][10/100]` 与样本计数均会跳过。显式标明验证、评估或测试的行会被跳过。嵌套字典不参与解析。括号内的平均值不覆盖当前值，例如上例读取 2.99。遇到多个步号、多个 Rank 前缀指向不同记录、重复指标、总步数小于当前步号等冲突时，放弃该条记录。
 
-- `step` 为非负整数，支持 step、global_step、iteration、iter 等。平铺字典还可用 train_step、current_step、current_steps。
-- `total` 为正整数，支持步号后的 `/总步数`、`of 总步数`、total_steps、max_steps 等。步号和总步数最大为 2⁵³−1。
-- `loss` 接受 loss、lm loss、train_loss 等。loss scale 和辅助损失不会当作主损失。
-- `lr` 接受 lr、learning_rate 或 learning rate。DeepSpeed 的 `lr=[单一数值]` 可读取，多组学习率不会合成一个值。
+- `step` 为非负整数，支持 step、global_step、iteration、iter 等。平铺字典还可用 train_step、current_step、current_steps。支持 `train/step` 和 `train/global_step` 字典键。
+- `total` 为正整数，支持步号后的 `/总步数`、`of 总步数`、total_steps、max_steps、train/total_steps、train/max_steps、total_iterations、train_iters 等。步号和总步数最大为 2⁵³−1。
+- `loss` 接受 loss、lm loss、train_loss、train/loss、train/lm_loss 等。loss scale 和辅助损失不会当作主损失。
+- `lr` 接受 lr、learning_rate、learning rate、train/lr 或 train/learning_rate。DeepSpeed 的 `lr=[单一数值]` 可读取，多组学习率不会合成一个值。
 - 损失与学习率支持十进制和科学计数法，必须有限且位于 0 至 10¹² 之间。零值按原值保留。结构化日志仅识别单行平铺的 JSON 风格或 Python 单引号字典，不执行其中的表达式。
 
 日志文件的修改时间可能晚于所选行。训练程序缓冲、文件复用和多进程共写都会影响可见内容。日志中的步号无法确定硬件采样时刻正在执行的算子。需要精确区间时，使用[训练事件记录](recording.md)。

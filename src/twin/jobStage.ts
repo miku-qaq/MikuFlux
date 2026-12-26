@@ -13,6 +13,7 @@ export interface JobFrame {
   animate: boolean
   reduced: boolean
 }
+export type JobView = 'iso' | 'front' | 'card'
 
 interface Tag {
   label: HTMLElement
@@ -20,7 +21,13 @@ interface Tag {
   dot: SVGCircleElement
 }
 
-export function jobStage(holder: HTMLDivElement, initial: JobFrame, tags: Tag[], fail: () => void) {
+export function jobStage(
+  holder: HTMLDivElement,
+  initial: JobFrame,
+  tags: Tag[],
+  fail: () => void,
+  inspect: (i: number) => void,
+) {
   const renderer = new T.WebGLRenderer({ alpha: true, antialias: true })
   const canvas = renderer.domElement
   holder.append(canvas)
@@ -36,7 +43,11 @@ export function jobStage(holder: HTMLDivElement, initial: JobFrame, tags: Tag[],
   const elevation = () => 0.525 - 0.112 * Math.min(1, (stack.count - 1) / 8)
   camera.position.setFromSphericalCoords(12, Math.PI / 2 - elevation(), startAngle)
   const orbit = new OrbitControls(camera, canvas)
-  let adjusted = false
+  let mode: JobView = 'iso',
+    selected = -1,
+    spread = 0,
+    manual = false
+  let flight: { angle: number; tilt: number; zoom: number; time: number } | undefined
   orbit.enablePan = false
   orbit.rotateSpeed = 0.49
   orbit.zoomSpeed = 0.86
@@ -88,9 +99,13 @@ export function jobStage(holder: HTMLDivElement, initial: JobFrame, tags: Tag[],
   // Anchor to the nearest visible corner. Keep leaders away from the die and
   // hide them when zooming has pushed their anchor off the canvas.
   function leader(tag: Tag, upper: boolean) {
+    if (upper && mode === 'card') {
+      tag.dot.style.visibility = tag.path.style.visibility = 'hidden'
+      return
+    }
     const hw = upper ? stack.width * 0.5 - 0.13 : 1.554
     const hd = upper ? stack.depth * 0.5 - 0.13 : 1.25
-    const y = upper ? stack.high : 0.44
+    const y = upper ? stack.plates[selected === 0 ? 1 : 0].position.y : 0.44
     const s = upper ? -1 : 1
     const label = tag.label
     const tx = label.offsetLeft + (upper ? label.offsetWidth : 0)
@@ -122,20 +137,30 @@ export function jobStage(holder: HTMLDivElement, initial: JobFrame, tags: Tag[],
   // Fit both footprints to an orthographic projection. The stack rises
   // relative to the die; the focus of rotation stays on its central axis.
   function frame() {
-    const count = stack.count
-    stack.configure(current.job.layers, Math.min(0.56, Math.max(0, height / width - 0.91) * 1.38))
-    if (count !== stack.count && !adjusted) control('reset')
     const a = orbit.getAzimuthalAngle(),
       b = orbit.getPolarAngle()
+    const card = mode === 'card'
+    stack.configure(
+      current.job.layers,
+      Math.min(0.56, Math.max(0, height / width - 0.91) * 1.38),
+      T.MathUtils.smoothstep(spread, 0, 1),
+      selected,
+      a,
+      card,
+    )
     stack.turn(a)
     const x = Math.abs(Math.sin(a)),
       z = Math.abs(Math.cos(a))
     const bottom = -Math.cos(b) * (x * 1.775 + z * 1.48)
-    const top = Math.sin(b) * stack.high + Math.cos(b) * (x * stack.width + z * stack.depth) * 0.5
-    const side = 3.55 * z + 2.96 * x
+    const top = card
+      ? Math.sin(b) * 0.49 - bottom
+      : Math.sin(b) * stack.high + Math.cos(b) * (x * stack.width + z * stack.depth) * 0.5
+    const side = Math.max(3.55 * z + 2.96 * x, stack.width * z + stack.depth * x + spread * 2.82)
     const padX = Math.max(10, width * 0.045)
-    const tight = width < 520 || width / height < 0.94
-    const padY = tight ? Math.min(49, height * 0.164) : Math.max(17, height * 0.072)
+    const tight = width < 520 || width / height < 0.94 || card
+    const standard = tight ? Math.min(49, height * 0.164) : Math.max(17, height * 0.072)
+    const access = Math.min(height * 0.208, width <= 540 ? 56 : 65)
+    const padY = mode === 'front' ? access : T.MathUtils.lerp(standard, access, spread)
     const units = Math.max(1, Math.min((width - 2 * padX) / side, (height - 2 * padY) / (top - bottom)))
     const w = width / (2 * units),
       h = height / (2 * units)
@@ -155,16 +180,44 @@ export function jobStage(holder: HTMLDivElement, initial: JobFrame, tags: Tag[],
     dirty = true
     schedule()
   }
-  function turn() {
-    adjusted = true
+  function interrupt() {
+    manual = true
+    flight = undefined
+  }
+  function startView() {
+    manual = false
+    flight = {
+      angle: orbit.getAzimuthalAngle(),
+      tilt: orbit.getPolarAngle(),
+      zoom: camera.zoom,
+      time: performance.now(),
+    }
     invalidate()
+  }
+  function transition(now: number, moving: boolean) {
+    if (!flight) return
+    const t = moving ? T.MathUtils.smoothstep(now - flight.time, 0, 370) : 1
+    const angle = mode === 'front' ? 0 : mode === 'card' ? 0.31 : selected >= 0 ? 0.46 : startAngle
+    const height = mode === 'front' ? 0.282 : mode === 'card' ? 0.94 : selected >= 0 ? 0.33 : elevation()
+    const delta = T.MathUtils.euclideanModulo(angle - flight.angle + Math.PI, 2 * Math.PI) - Math.PI
+    camera.position.setFromSphericalCoords(
+      12,
+      T.MathUtils.lerp(flight.tilt, Math.PI / 2 - height, t),
+      flight.angle + delta * t,
+    )
+    camera.zoom = T.MathUtils.lerp(flight.zoom, 1, t)
+    orbit.update()
+    dirty = true
+    if (t === 1) flight = undefined
   }
   function resize() {
     width = holder.clientWidth
     height = holder.clientHeight
     if (!width || !height) return
     dpr = window.devicePixelRatio
-    renderer.setPixelRatio(Math.min(2, dpr))
+    // Keep the fill budget bounded on large Retina surfaces.
+    const ratio = Math.min(2, dpr, Math.max(1, Math.sqrt(1_750_000 / (width * height))))
+    if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio)
     renderer.setSize(width, height, false)
     invalidate()
   }
@@ -173,7 +226,7 @@ export function jobStage(holder: HTMLDivElement, initial: JobFrame, tags: Tag[],
     if (disposed || !visible || document.hidden || !width || !height) return
     // Keep sample and camera changes responsive on high-refresh displays
     // without rerendering the same animation on every 120 Hz tick.
-    if (!dirty && last && now - last < 12) {
+    if (!dirty && last && now - last < (!document.hasFocus() ? 62 : 12)) {
       schedule()
       return
     }
@@ -181,6 +234,13 @@ export function jobStage(holder: HTMLDivElement, initial: JobFrame, tags: Tag[],
       if (window.devicePixelRatio !== dpr) resize()
       const { theme, gpu, job, animate, reduced } = current
       const moving = animate && !reduced
+      transition(now, moving)
+      const target = selected < 0 ? 0 : 1
+      if (spread !== target) {
+        const amount = moving && last ? T.MathUtils.clamp((now - last) / 260, 0, 1) : 1
+        spread = target ? Math.min(1, spread + amount) : Math.max(0, spread - amount)
+        dirty = true
+      }
       const sm = processSM(gpu, job.sm)
       const deviceActive = (gpu.util ?? 0) > 0 || (gpu.memUtil ?? 0) > 0
       const dt = moving && last ? Math.max(0, Math.min(0.075, (now - last) / 1000)) : 0
@@ -202,18 +262,27 @@ export function jobStage(holder: HTMLDivElement, initial: JobFrame, tags: Tag[],
         resetBeforeDraw || !dt || !deviceActive ? 1 : 1 - Math.exp(-11 * dt),
       )
       resetBeforeDraw = false
-      stack.update(sm, theme === 'light', dt)
+      const overview = selected < 0 && mode !== 'card'
+      stack.update(sm, theme === 'light', dt, overview)
       renderer.render(scene, camera)
-      if (moving && ((sm ?? 0) > 0 || deviceActive)) schedule()
+      if (moving && (flight || spread !== target || (overview && (sm ?? 0) > 0) || deviceActive)) schedule()
     } catch (e) {
       stalled = true
       console.error('Job scene unavailable', e)
       fail()
     }
   }
-  function sync(next: JobFrame) {
+  function sync(next: JobFrame, view: JobView = 'iso', sheet = -1) {
     const old = current
     current = next
+    if (old.job.layers !== next.job.layers) stack.configure(next.job.layers)
+    const opening = (selected === -1) !== (sheet === -1)
+    if (mode !== view || opening || (old.job.layers !== next.job.layers && !manual)) {
+      mode = view
+      startView()
+    }
+    if (opening) last = performance.now()
+    selected = sheet
     if (hbm !== isHBM(next.gpu)) {
       hbm = !hbm
       disposeGraph(chip.root)
@@ -238,6 +307,7 @@ export function jobStage(holder: HTMLDivElement, initial: JobFrame, tags: Tag[],
     invalidate()
   }
   function control(action: 'in' | 'out' | 'reset') {
+    flight = undefined
     if (action === 'reset') {
       camera.position.setFromSphericalCoords(12, Math.PI / 2 - elevation(), startAngle)
       camera.zoom = 1
@@ -248,8 +318,32 @@ export function jobStage(holder: HTMLDivElement, initial: JobFrame, tags: Tag[],
         orbit.maxZoom,
       )
     orbit.update()
-    if (action === 'reset') adjusted = false
+    if (action === 'reset') manual = false
     invalidate()
+  }
+  let pointer: { x: number; y: number } | undefined
+  function down(e: PointerEvent) {
+    pointer = e.button === 0 && e.isPrimary ? { x: e.clientX, y: e.clientY } : undefined
+  }
+  const ray = new T.Raycaster()
+  function pick(e: MouseEvent) {
+    if (
+      !pointer ||
+      Math.hypot(pointer.x - e.clientX, pointer.y - e.clientY) > 4 ||
+      stack.count <= 1 ||
+      mode === 'card'
+    )
+      return
+    const r = canvas.getBoundingClientRect()
+    ray.setFromCamera(
+      new T.Vector2((2 * (e.clientX - r.left)) / r.width - 1, 1 - (2 * (e.clientY - r.top)) / r.height),
+      camera,
+    )
+    const hit = ray.intersectObjects(
+      stack.plates.filter((p) => p.visible),
+      false,
+    )[0]
+    if (hit) inspect(stack.plates.findIndex((p) => p === hit.object))
   }
   function visibility() {
     cancelAnimationFrame(raf)
@@ -264,7 +358,10 @@ export function jobStage(holder: HTMLDivElement, initial: JobFrame, tags: Tag[],
     visibility()
   })
   view.observe(holder)
-  orbit.addEventListener('change', turn)
+  orbit.addEventListener('change', invalidate)
+  orbit.addEventListener('start', interrupt)
+  canvas.addEventListener('pointerdown', down)
+  canvas.addEventListener('click', pick)
   document.addEventListener('visibilitychange', visibility)
   resize()
   sync(current)
@@ -274,9 +371,13 @@ export function jobStage(holder: HTMLDivElement, initial: JobFrame, tags: Tag[],
     view.disconnect()
     cancelAnimationFrame(raf)
     document.removeEventListener('visibilitychange', visibility)
-    orbit.removeEventListener('change', turn)
+    orbit.removeEventListener('change', invalidate)
+    orbit.removeEventListener('start', interrupt)
+    canvas.removeEventListener('pointerdown', down)
+    canvas.removeEventListener('click', pick)
     orbit.dispose()
     disposeGraph(chip.root)
+    stack.release()
     disposeGraph(stack.group)
     key.shadow.dispose()
     sky.dispose()

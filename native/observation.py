@@ -8,18 +8,23 @@ import re as _obs_re
 _OBS_OPTIONS = {
     name: field for field, names in {
         "layers": "num-layers num-hidden-layers n-layer n-layers",
-        "hidden": "hidden-size d-model n-embd",
-        "heads": "num-attention-heads num-heads n-head n-heads",
-        "experts": "num-experts num-local-experts n-routed-experts",
-        "seq": "seq-length sequence-length seq-len max-seq-length max-seq-len model-max-length block-size cutoff-len",
-        "tp": "tensor-model-parallel-size tensor-parallel-size tp-size tp",
-        "pp": "pipeline-model-parallel-size pipeline-parallel-size pp-size pp",
-        "dp": "data-parallel-size data-parallel-world-size dp-size dp",
-        "ep": "expert-model-parallel-size expert-parallel-size ep-size ep",
-        "cp": "context-parallel-size cp-size cp",
-        "batch": "global-batch-size train-batch-size batch-size",
+        "hidden": "hidden-size d-model n-embd model-dim",
+        "heads": "num-attention-heads num-heads n-head n-heads attention-heads",
+        "experts": "num-experts num-local-experts n-routed-experts moe-num-experts num-moe-experts",
+        "seq": "seq-length sequence-length seq-len seqlen max-seq-length max-seq-len max-seqlen "
+               "max-sequence-length model-max-length block-size cutoff-len training.seq-len",
+        "tp": "tensor-model-parallel-size tensor-parallel-size tp-size tp tensor-parallel-degree "
+              "parallelism.tensor-parallel-degree",
+        "pp": "pipeline-model-parallel-size pipeline-parallel-size pp-size pp pipeline-parallel-degree "
+              "parallelism.pipeline-parallel-degree",
+        "dp": "data-parallel-size data-parallel-world-size dp-size dp data-parallel-degree",
+        "ep": "expert-model-parallel-size expert-parallel-size ep-size ep expert-parallel-degree "
+              "parallelism.expert-parallel-degree",
+        "cp": "context-parallel-size cp-size cp context-parallel-degree parallelism.context-parallel-degree",
+        "batch": "global-batch-size train-batch-size batch-size training.global-batch-size",
         "family": "model model-name model-type model-id model-path model-family model-name-or-path "
-                  "pretrained-model-name-or-path hf-model-name-or-path hf-model-id base-model arch architecture",
+                  "pretrained-model-name-or-path hf-model-name-or-path hf-model-id base-model arch architecture "
+                  "base-model-name-or-path hf-model-name hf-model model.name",
     }.items() for name in names.split()
 }
 _OBS_FAMILIES = (
@@ -37,6 +42,8 @@ _OBS_LAUNCH = {
     "megatron": "Megatron", "transformers": "Transformers",
     "run_clm": "Transformers", "run_mlm": "Transformers", "run_glue": "Transformers",
     "run_summarization": "Transformers", "run_translation": "Transformers",
+    "run_clm_no_trainer": "Transformers", "run_mlm_no_trainer": "Transformers",
+    "run_glue_no_trainer": "Transformers", "run_qa": "Transformers", "run_ner": "Transformers",
 }
 _OBS_PRETRAIN = {"pretrain_gpt": "GPT", "pretrain_bert": "BERT", "pretrain_t5": "T5"}
 
@@ -136,35 +143,39 @@ def observation_args(data):
 _OBS_STEP = 2 ** 53 - 1
 _OBS_FIELDS = {
     key: field for field, keys in {
-        "step": ("step", "global_step", "train_step", "current_step", "current_steps", "iteration", "iter"),
-        "total": ("total", "total_steps", "max_steps", "num_training_steps", "total_iters"),
-        "loss": ("loss", "train_loss", "lm_loss", "training_loss", "train/loss"),
-        "lr": ("lr", "learning_rate", "train/learning_rate"),
+        "step": ("step", "global_step", "train_step", "current_step", "current_steps", "iteration", "iter",
+                 "train/global_step", "train/step"),
+        "total": ("total", "total_steps", "max_steps", "num_training_steps", "total_iters", "train/total_steps",
+                  "train/max_steps", "total_iterations", "train_iters"),
+        "loss": ("loss", "train_loss", "lm_loss", "training_loss", "train/loss", "train/lm_loss"),
+        "lr": ("lr", "learning_rate", "train/learning_rate", "train/lr"),
     }.items() for key in keys
 }
 _OBS_NUM = r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
 _OBS_PAIR = _obs_re.compile(
     r"""\s*(["'])([A-Za-z_][A-Za-z0-9_./-]{0,63})\1\s*:\s*("""
     + _OBS_NUM + r"""|null|true|false|None|True|False|"[^"\\]*"|'[^'\\]*')\s*([,}])""")
+_OBS_STEP_NAME = r"(?:step|(?:global|train)[ _/-]step|iteration|iter|current[ _-]steps?)"
 _OBS_PREFIX = _obs_re.compile(
-    r"(?:\[[^\[\]]{1,128}\]\s*){0,6}"
+    r"(?:\[(?!\s*" + _OBS_STEP_NAME + r"\b)[^\[\]]{1,128}\](?::)?\s*){0,6}"
     r"(?:(?:[0-9]{4}-[0-9]{2}-[0-9]{2}[ T])?[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]+)?\s*[-|:]?\s*)?"
     r"(?:info\s*[-|:]?\s*)?(?:rank\s*[0-9]+\s*[:|]\s*)?(?:train(?:ing)?[ :|_-]+)?"
-    r"(?:epoch[ :=]+[0-9]{1,8}(?:/[0-9]{1,8})?[ ,;|:-]+)?", _obs_re.I)
+    r"(?:epoch[ :=]+(?:(\[)\s*)?[0-9]{1,8}(?:\s*/\s*[0-9]{1,8})?(?(1)\s*\])[ ,;|:-]+)?", _obs_re.I)
 _OBS_HEADER = _obs_re.compile(
-    r"(?:step|global[ _-]step|iteration|iter|current[ _-]steps?)(?:\s*[:=]\s*|\s+|(?=\[))"
-    r"(?:(\[)\s*)?([0-9]{1,16})(?:\s*(?:/|of)\s*([0-9]{1,16}))?(?(1)\s*\])"
-    r"(?=$|[ \t,;|])", _obs_re.I)
+    r"(?:(\[)\s*)?" + _OBS_STEP_NAME + r"(?:\s*[:=]\s*|\s+|(?=\[))"
+    r"(?:(\[)\s*)?(?P<step>[0-9]{1,16})(?:\s*(?:/|of)\s*(?P<total>[0-9]{1,16}))?"
+    r"(?(2)\s*\])(?(1)\s*\])(?=$|[ \t,;|]|:\s)", _obs_re.I)
 _OBS_METRIC = _obs_re.compile(
-    r"(loss|(?:lm|train|training)[ _/-]loss|lr|learning[ _-]rate|total(?:[ _-](?:steps|iters))?|max[ _-]steps)"
+    r"(loss|(?:lm|train|training)[ _/-]loss|lr|learning[ _-]rate|total(?:[ _-](?:steps|iters|iterations))?"
+    r"|max[ _-]steps|train[ _-]iters|train/(?:lm_loss|lr|learning_rate|max_steps|total_steps))"
     r"(?:\s*[:=]\s*|\s+(?=[+.0-9-]|nan\b|inf\b))", _obs_re.I)
 _OBS_VALUE = _obs_re.compile(_OBS_NUM + r"(?=$|[ \t])")
 _OBS_LR_LIST = _obs_re.compile(r"\[\s*(" + _OBS_NUM + r")\s*\](?=$|[ \t])")
 _OBS_ANOTHER = _obs_re.compile(
-    r"(?<![a-z0-9])(?:step|current[ _-]steps|iteration|iter)(?=\s*[:=\[]|\s+[0-9])", _obs_re.I)
+    r"(?<![a-z0-9])(?:step|current[ _-]steps|(?<!time per )iteration|iter)(?=\s*[:=\[]|\s+[0-9])", _obs_re.I)
 _OBS_EVAL = _obs_re.compile(
     r"(?<![a-z0-9])(?:eval(?:uat(?:e[ds]?|ion|ing))?|valid(?:at(?:e[ds]?|ion|ing))?|val|dev|test(?:ing)?)"
-    r"(?:loss)?(?![a-z0-9])|验证|评估|测试", _obs_re.I)
+    r"(?:loss|metrics|step|accuracy|ppl)?(?![a-z0-9])|验证|评估|测试", _obs_re.I)
 
 
 def _obs_put(row, key, token):
@@ -200,18 +211,48 @@ def _obs_dict(text):
     return {}
 
 
+def _obs_parts(tail):
+    # Commas inside lists and parentheses are not metric boundaries. Keep
+    # DeepSpeed's moment tuples intact and reject malformed or nested fields.
+    stack, parts, start = [], [], 0
+    for i, char in enumerate(tail):
+        if char in "([":
+            if len(stack) >= 4:
+                return None
+            stack.append(")" if char == "(" else "]")
+        elif char in ")]":
+            if not stack or char != stack.pop():
+                return None
+        elif stack:
+            if char in ":=|;":
+                return None
+        elif (char in ",;|" or (char == "-" and i and i + 1 < len(tail)
+                                and tail[i - 1].isspace() and tail[i + 1].isspace())):
+            parts.append(tail[start:i])
+            start = i + 1
+    parts.append(tail[start:])
+    return None if stack else parts
+
+
 def _obs_text(text):
     header = _OBS_HEADER.match(text)
     if not header:
         return {}
     row = {}
-    if not _obs_put(row, "step", header[2]) or (header[3] and not _obs_put(row, "total", header[3])):
+    if not _obs_put(row, "step", header["step"]) or (
+            header["total"] and not _obs_put(row, "total", header["total"])):
         return {}
     tail = text[header.end():]
+    if tail.startswith(":"):
+        tail = tail[1:]
     if (tail.lstrip().lower().startswith(("/", "of ")) or _obs_re.search(r"(?<=[0-9]),[0-9]", text)
-            or _OBS_ANOTHER.search(tail) or _obs_re.search(r"""["'{}]""", tail)):
+            or _OBS_ANOTHER.search(tail) or _obs_re.search(r"""["'{}]""", tail)
+            or _obs_re.search(r"(?<![a-z0-9])(?:rank|\[epoch)\s*(?:[:=\[]\s*)?[0-9]", tail, _obs_re.I)):
         return {}
-    for part in _obs_re.split(r"[|;,]|(?<=\s)-(?=\s)", tail):
+    parts = _obs_parts(tail)
+    if parts is None:
+        return {}
+    for part in parts:
         part = part.strip()
         while part:
             key = _OBS_METRIC.match(part)
@@ -239,7 +280,7 @@ def observation_log(data):
         except UnicodeDecodeError:
             continue
         text = _obs_re.sub(r"\x1b\[[0-9;]{0,32}m", "", text)
-        if _obs_re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", text) or _OBS_EVAL.search(text):
+        if _obs_re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]", text) or _OBS_EVAL.search(text):
             continue
         prefix = _OBS_PREFIX.match(text)
         if _OBS_ANOTHER.search(prefix[0]):

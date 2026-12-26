@@ -352,3 +352,31 @@
   border-left: 1px solid var(--line);
   background: var(--panel);
 }
+.jt-step-nav,
+.jt-step-nav button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.jt-step-nav {
+  flex-wrap: wrap;
+  margin: 4px 0;
+  font-size: 11px;
+}
+.jt-step-nav button {
+  color: var(--active-text);
+  padding: 3px 0;
+}
+.jt-step-nav button:hover {
+  text-decoration: underline;
+}
+.jt-rate {
+  margin-left: auto;
+  font: 11px var(--mono);
+  color: var(--secondary);
+}
+.jt-aged {
+  color: var(--badge-text);
+  font-size: 11px;
+  margin-top: 4px;
+}

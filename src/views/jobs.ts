@@ -38,7 +38,7 @@ export function jobsAt(s?: Sample): Job[] {
 }
 
 export function priority({ observation: o, process: p }: Job) {
-  if (o.scope === 'owner' && o.step != null && (o.loss != null || o.total != null)) return 5
+  if (o.scope === 'owner' && o.step != null) return 5
   if (o.scope === 'owner' && (o.family || o.layers || o.launcher)) return 4
   if (p.framework && o.scope === 'owner') return 3
   if (p.framework === 'pytorch-autograd') return 2
@@ -51,6 +51,7 @@ export interface Point {
   mem?: number
   loss?: number
   step?: number
+  logAt?: number
   cpu?: number
 }
 
@@ -72,6 +73,7 @@ export function recentJob(history: Sample[], current: Sample, job: Job) {
   }
   entries.reverse()
   entries.push({ ts: current.ts, observation: job.observation })
+  let hasLoss = false
   let lastSM: number | undefined, lastStep: number | undefined
   const points: Point[] = []
   for (const { ts, observation: o } of entries) {
@@ -81,14 +83,17 @@ export function recentJob(history: Sample[], current: Sample, job: Job) {
       p.mem = o.mem
       lastSM = o.smAt
     }
-    if (o.scope === 'owner' && o.step != null && o.loss != null && o.step !== lastStep) {
+    if (o.scope === 'owner' && o.step != null && (o.step !== lastStep || (!hasLoss && o.loss != null))) {
       if (lastStep != null && o.step < lastStep)
         for (const point of points) {
           delete point.loss
           delete point.step
+          delete point.logAt
         }
       p.loss = o.loss
       p.step = o.step
+      p.logAt = o.logAt
+      hasLoss = o.loss != null
       lastStep = o.step
     }
     points.push(p)
@@ -110,4 +115,28 @@ export function previewStart(rows: Sample[]) {
     i--
   }
   return rows[i].ts
+}
+
+// Estimate progress between distinct writes, not between refreshes of one log tail.
+// No extrapolation from a lone point, reversed timestamps or old observations.
+export function stepRate(points: Point[], remote?: number) {
+  type Update = { step: number; logAt: number }
+  let first: Update | undefined
+  let last: Update | undefined
+  let count = 0
+  for (const { step, logAt } of points) {
+    if (step == null || logAt == null || step === last?.step) continue
+    if (last && (logAt <= last.logAt || step < last.step)) {
+      first = undefined
+      count = 0
+    }
+    last = { step, logAt }
+    first ??= last
+    count++
+  }
+  if (count < 3 || !first || !last || remote == null || last.logAt > remote || remote - first.logAt > 60_000)
+    return
+  const span = last.logAt - first.logAt
+  if (span < 10_000) return
+  return ((last.step - first.step) * 60000) / span
 }

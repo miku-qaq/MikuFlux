@@ -159,3 +159,133 @@
     top: 9px;
   }
 }
+.mf-js-presets,
+.mf-js-sheets,
+.mf-js-explore {
+  position: absolute;
+  display: flex;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid var(--float-border);
+  border-radius: 7px;
+  box-shadow: 0 2px 8px var(--float-shadow);
+  background: var(--float);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.mf-js-presets {
+  right: 101px;
+  top: 12px;
+}
+.mf-js-sheets {
+  left: 14px;
+  bottom: 14px;
+}
+.mf-js-presets button,
+.mf-js-sheets button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  gap: 4px;
+  min-width: 25px;
+  height: 24px;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 11px;
+  white-space: nowrap;
+  border-radius: 5px;
+}
+.mf-js-presets button:hover,
+.mf-js-sheets button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.mf-js-presets button[aria-pressed='true'] {
+  background: var(--active-bg);
+  color: var(--active-text);
+}
+.mf-js-sheets button.mf-js-toggle {
+  padding: 0 6px;
+}
+.mf-js-sheets .mf-js-toggle svg {
+  color: var(--purple);
+}
+.mf-js-sheets .mf-js-toggle[aria-expanded='true'] svg {
+  color: var(--gold);
+}
+.mf-js-explore {
+  bottom: -1px;
+  left: calc(100% + 7px);
+  display: grid;
+  min-width: 134px;
+  padding: 3px 5px 7px;
+}
+.mf-js-explore > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.mf-js-explore output {
+  white-space: nowrap;
+  color: var(--gold);
+  font-weight: 550;
+  font-size: 11px;
+}
+.mf-js-explore input {
+  appearance: none;
+  background: linear-gradient(var(--switch), var(--switch)) center / 100% 3px no-repeat;
+  border-radius: 5px;
+  width: 100%;
+  height: 10px;
+  min-width: 0;
+  accent-color: var(--gold);
+  margin: 0;
+  cursor: pointer;
+}
+.mf-js-explore input::-webkit-slider-thumb {
+  appearance: none;
+  border-radius: 50%;
+  width: 10px;
+  height: 10px;
+  background: var(--gold);
+  box-shadow: 0 0 0 2px var(--float);
+}
+.mf-js-explore button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.mf-js-explore button {
+  min-width: 21px;
+  height: 20px;
+}
+.mf-js-presets button:focus-visible,
+.mf-js-sheets :is(button, input):focus-visible {
+  outline: 2px solid var(--teal);
+}
+@container (max-width:540px) or (max-height:320px) {
+  .mf-js-presets {
+    top: 46px;
+    right: 9px;
+  }
+  .mf-js-sheets {
+    left: 9px;
+    bottom: 9px;
+  }
+  .mf-js-explore {
+    left: calc(100% + 5px);
+    bottom: -1px;
+    min-width: 126px;
+    width: 130px;
+  }
+  .mf-js-toggle[aria-expanded='true'] span {
+    display: none;
+  }
+  .mf-js-sheets button.mf-js-toggle[aria-expanded='true'] {
+    padding: 0 3px;
+  }
+}

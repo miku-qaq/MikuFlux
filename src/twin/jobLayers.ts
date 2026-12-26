@@ -1,8 +1,16 @@
 import * as T from 'three'
 import type { GPU } from '../types'
-import { Parts, plane } from './geometry'
+import { Parts, plane } from './geometry.ts'
 
 export const maxSheets = 16
+// One-based ordinal groups, not framework layer IDs. Every reported layer
+// belongs to exactly one sheet, including totals not divisible by 16.
+export function sheetRange(layers: number, index: number) {
+  const n = Math.min(layers, maxSheets)
+  const start = Math.floor((index * layers) / n) + 1
+  const end = Math.floor(((index + 1) * layers) / n)
+  return start === end ? String(start) : start + '–' + end
+}
 export function layerCount(value?: number) {
   return value != null && value > 0 && Number.isSafeInteger(value) ? value : undefined
 }
@@ -25,7 +33,7 @@ const vertex = /* glsl */ `
 // the lid can vary; there is no inferred current layer or traversal order.
 const glass = /* glsl */ `
   varying vec3 point,n;
-  uniform float light, lid, rate, phase;
+  uniform float light, lid, rate, phase, chosen;
   uniform vec2 size;
   float box(vec2 p,vec2 r){
     vec2 aa=max(vec2(.001),fwidth(p)*.5);
@@ -49,6 +57,11 @@ const glass = /* glsl */ `
     vec3 ink=mix(vec3(.457,.635,1.),vec3(.268,.384,.789),light);
     vec3 body=mix(vec3(.186,.273,.554),vec3(.53,.665,.967),light);
     vec3 edgeColor=mix(vec3(.57,.78,1.),vec3(.209,.352,.753),light);
+    if(chosen>.5){
+      ink=mix(vec3(1.,.698,.267),vec3(.851,.39,.047),light);
+      edgeColor=mix(vec3(1.,.874,.515),vec3(.739,.34,.045),light);
+      body=mix(vec3(.937,.462,.087),vec3(1.,.712,.234),light);
+    }
     if(n.y<.99){
       float spec=pow(.5+.5*cos(point.x*2.9+point.z*3.4),3.);
       vec3 shine=mix(ink,edgeColor,spec);
@@ -66,6 +79,12 @@ const glass = /* glsl */ `
     float etch=1.-box(uv*vec2(8.,6.),vec2(.472));
     float alpha=.106+.13*rim+.065*sheen+.034*etch;
     vec3 color=mix(body,ink,.13+rim*.48+sheen*.23);
+    if(chosen>.5) {
+      // Static amber drafting grid. No time or telemetry input here.
+      float sketch=1.-box(uv*vec2(12.,9.),vec2(.467));
+      alpha+=.27+.26*sketch;
+      rule=max(rule,max(band,bars));
+    }
     if(lid>.5){
       vec2 inner=point.xz/vec2(1.76,1.15)+.5;
       vec2 grid=inner*vec2(24.,16.);
@@ -141,9 +160,9 @@ export function jobLayers() {
     light: { value: 0 },
     size: { value: new T.Vector2(width, depth) },
   }
-  const shader = (fragmentShader: string, lid = false) =>
+  const shader = (fragmentShader: string, lid = false, chosen = false) =>
     new T.ShaderMaterial({
-      uniforms: { ...uniforms, lid: { value: Number(lid) } },
+      uniforms: { ...uniforms, lid: { value: Number(lid) }, chosen: { value: Number(chosen) } },
       transparent: true,
       depthWrite: false,
       vertexShader: vertex,
@@ -157,7 +176,8 @@ export function jobLayers() {
   group.add(halo)
   const geometry = new Parts().plate(0, 0, -0.028, width, depth, 0.028, '#ffffff', 0.115, 0.008).geometry()
   const body = shader(glass),
-    top = shader(glass, true)
+    top = shader(glass, true),
+    accent = shader(glass, false, true)
   const plates = Array.from({ length: maxSheets }, (_, i) => {
     const plate = new T.Mesh(geometry, i === 0 ? top : body)
     plate.renderOrder = 22 - i
@@ -179,18 +199,24 @@ export function jobLayers() {
   let low = 0,
     high = 0,
     count = 0
-  function configure(layers?: number, rise = 0) {
+  function configure(layers?: number, rise = 0, spread = 0, selected = -1, angle = 0, card = false) {
     const n = Math.min(maxSheets, layerCount(layers) ?? 1)
     count = n
     low = 1.91 + rise - 0.25 * Math.min(1, (n - 1) / 6)
-    const spacing = Math.min(0.235, 1.21 / Math.max(1, n - 1))
+    const spacing = Math.min(0.235 + spread * 0.21, (1.21 + spread * 0.97) / Math.max(1, n - 1))
     high = low + (n - 1) * spacing
     halo.position.y = high - 0.034
     plates.forEach((p, i) => {
-      p.visible = i < n
+      p.visible = !card && i < n
+      p.material = i === selected ? accent : i === 0 && selected < 0 ? top : body
+      // Pull the user's selection to the left of the stack in screen space.
+      const pull = i === selected ? 1.38 * spread : 0
+      p.position.x = -pull * Math.cos(angle)
+      p.position.z = pull * Math.sin(angle)
       p.position.y = high - i * spacing
     })
     for (const post of posts) {
+      post.visible = !card
       post.position.y = (low + 0.555) / 2
       post.scale.y = low - 0.555
     }
@@ -198,15 +224,23 @@ export function jobLayers() {
   function turn(angle: number) {
     for (const post of posts) post.rotation.y = angle
   }
-  function update(sm: number | undefined, isLight: boolean, elapsed: number) {
+  function update(sm: number | undefined, isLight: boolean, elapsed: number, overview = true) {
     uniforms.light.value = Number(isLight)
     const rate = sm == null ? -1 : sm / 100
-    halo.visible = rate > 0
+    halo.visible = overview && rate > 0
     uniforms.rate.value = rate
-    if (rate > 0) uniforms.phase.value = (uniforms.phase.value + elapsed * (1.4 + rate * 2.9)) % (Math.PI * 4)
+    if (overview && rate > 0)
+      uniforms.phase.value = (uniforms.phase.value + elapsed * (1.4 + rate * 2.9)) % (Math.PI * 4)
   }
   return {
     group,
+    plates,
+    // Material assignment changes when the user inspects a sheet. Dispose
+    // all three explicitly even if one is no longer attached to any mesh.
+    release() {
+      for (const material of [accent, top, body])
+        if (!plates.some((p) => p.material === material)) material.dispose()
+    },
     turn,
     configure,
     update,

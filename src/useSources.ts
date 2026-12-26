@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { demoSample, servers, type Scenario } from './demo'
 import { message, Watcher, type Alarm, type Rules } from './alerts'
-import { send, type Event } from './desktop'
+import { send, type Event, type Clip } from './desktop'
 import { append, merge } from './model'
 import type { Lang, Host, Sample } from './types'
 
@@ -14,6 +14,7 @@ interface Options {
   lang: Lang
   host: string
   archiveEnd?: number
+  clip?: Clip
   recent: (host: string, ts: number) => void
   range: number
   rules: Rules
@@ -36,16 +37,18 @@ function initDemo(o: Options) {
   return result
 }
 export function useSources(options: Options) {
-  const { demo, scenario, count, interval, range, host, archiveEnd } = options
+  const { demo, scenario, count, interval, range, host, archiveEnd, clip } = options
+  const historySpan = clip ? clip.end - clip.start : range * 1000
   const opts = useRef(options)
   opts.current = options
   const [mock, setMock] = useState<Fleet>(() => (demo ? initDemo(options) : {}))
   const [fleet, setFleet] = useState<Fleet>({})
   const [alarms, setAlarms] = useState<Alarm[]>([])
   const [visible, setVisible] = useState(true)
+  const [archive, setArchive] = useState<{ clip: Clip; rows: Sample[] }>()
   const [loading, setLoading] = useState(false)
   const watchers = useRef(new Map<string, Watcher>())
-  const pending = useRef({ id: 0, rows: [] as Sample[] })
+  const pending = useRef<{ id: number; rows: Sample[]; clip?: Clip }>({ id: 0, rows: [] })
   const connected = useRef(new Set<string>())
   function connect(name: string, on = true) {
     watchers.current.delete(name)
@@ -106,6 +109,9 @@ export function useSources(options: Options) {
       if (!active) return
       const o = opts.current
       switch (e.type) {
+        case 'recordings':
+          if (!o.demo) window.dispatchEvent(new CustomEvent('mf-recordings', { detail: e }))
+          break
         case 'traceStream':
           window.dispatchEvent(new CustomEvent('mf-stream', { detail: e }))
           break
@@ -156,14 +162,38 @@ export function useSources(options: Options) {
           }))
           break
         case 'history':
-          if (e.id !== pending.current.id || o.demo || o.host !== e.host) return
-          if (e.lines) for (const line of e.lines) pending.current.rows.push(JSON.parse(line))
+          if (e.id !== pending.current.id || o.demo || o.host !== e.host || pending.current.clip !== o.clip)
+            return
+          if (e.lines) {
+            for (const line of e.lines) {
+              // A damaged local database row must not suppress the rest of a recording.
+              try {
+                const row = JSON.parse(line) as Sample
+                if (
+                  row?.host !== e.host ||
+                  row.demo ||
+                  !Number.isSafeInteger(row.ts) ||
+                  !Array.isArray(row.gpus)
+                )
+                  continue
+                if (o.clip && (row.ts < o.clip.start || row.ts > o.clip.end)) continue
+                pending.current.rows.push(row)
+              } catch {
+                continue
+              }
+            }
+          }
           if (e.done) {
             const rows = pending.current.rows
             pending.current.rows = []
-            update(e.host, (h) => ({
-              rows: merge(h.rows, rows, (o.archiveEnd ?? Date.now()) - Math.max(900000, o.range * 1000)),
-            }))
+            if (o.clip) {
+              // Live samples can continue to arrive without trimming or extending an open clip.
+              setArchive({ clip: o.clip, rows: merge([], rows, o.clip.start) })
+            } else {
+              update(e.host, (h) => ({
+                rows: merge(h.rows, rows, (o.archiveEnd ?? Date.now()) - Math.max(900000, o.range * 1000)),
+              }))
+            }
             setLoading(false)
           }
           break
@@ -207,7 +237,8 @@ export function useSources(options: Options) {
     }
   }, [])
   useEffect(() => {
-    pending.current = { id: pending.current.id + 1, rows: [] }
+    pending.current = { id: pending.current.id + 1, rows: [], clip }
+    setArchive(undefined)
     if (!host || demo) {
       send('cancelHistory')
       setLoading(false)
@@ -215,11 +246,12 @@ export function useSources(options: Options) {
     }
     const end = archiveEnd ?? Date.now()
     setLoading(true)
-    send('history', { host, start: end - range * 1000, end, id: pending.current.id })
-  }, [range, host, demo, archiveEnd])
+    send('history', { host, start: end - historySpan, end, id: pending.current.id })
+  }, [historySpan, host, demo, archiveEnd, clip])
   return {
     hosts: Object.values(demo ? mock : fleet),
     alarms,
+    archive: clip && archive?.clip === clip ? archive.rows : undefined,
     visible,
     loading,
     connect,

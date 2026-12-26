@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Proc, Sample } from '../src/types.ts'
-import { jobsAt, previewStart, priority, recentJob } from '../src/views/jobs.ts'
+import { jobsAt, previewStart, priority, recentJob, stepRate } from '../src/views/jobs.ts'
 const frame = (ts: number, change: Partial<Proc['observation']> = {}) =>
   ({
     ts,
@@ -99,4 +99,25 @@ test('Startup playback tolerates a flagged short gap without crossing a new proc
   assert.equal(previewStart([prev, { ...last, processes: [] }]), last.ts)
   assert.equal(previewStart([frame(9500), { ...prev, processes: [] }, last]), last.ts)
   assert.equal(previewStart(Array.from({ length: 80 }, (_, i) => frame(i * 1000))), 19_000)
+})
+
+test('Log rate uses distinct complete steps, ignores polls and stops on reset or stale writes', () => {
+  const frames = [0, 1, 2, 3, 4, 5].map((i) =>
+    frame(15_000 + i * 2500, {
+      logAt: 15_000 + Math.floor(i / 2) * 5000,
+      step: Math.floor(i / 2) * 4,
+      loss: 4 - i * 0.1,
+    }),
+  )
+  const end = frames.at(-1)!
+  const points = recentJob(frames, end, jobsAt(end)[0])
+  assert.equal(stepRate(points, end.ts), 48)
+  assert.equal(stepRate(points.slice(0, 4), end.ts), undefined)
+  assert.equal(stepRate(points, end.ts + 60000), undefined)
+  assert.equal(stepRate(points, end.ts - 3000), undefined)
+  const restart = frame(30000, { step: 0, logAt: 30000 })
+  const reset = recentJob(frames, restart, jobsAt(restart)[0])
+  assert.ok(reset.every((p) => p.loss == null))
+  assert.equal(stepRate(reset, restart.ts), undefined)
+  assert.equal(stepRate([...points, { ts: 30000, step: 11, logAt: 23000 }], 30000), undefined)
 })

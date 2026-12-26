@@ -16,7 +16,21 @@ export interface StreamMessage {
   events?: unknown[]
   dropped?: number
 }
+export interface Recording {
+  start: number
+  end: number
+  count: number
+}
+export type Clip = Recording & { host: string }
+export interface RecordingPage {
+  type: 'recordings'
+  host: string
+  id: number
+  windows: Recording[]
+  more: boolean
+}
 export type Event =
+  | RecordingPage
   | StreamMessage
   | { type: 'training'; id: number; result: TrainingResult }
   | { type: 'recent'; host: string; ts: number }

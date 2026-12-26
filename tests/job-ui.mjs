@@ -140,7 +140,29 @@ print(json.dumps([row(i) for i in range(12)]))
   assert.equal(await $('.jt-loss .jt-point').count(), 12)
   assert.equal(await $('.jt-sm .jt-point').count(), 48)
   assert.match(await $('.jt-meta').innerText(), /\d\d:\d\d:\d\d\.\d{3}/)
+  assert.match(await $('.jt-rate').innerText(), /15 步/)
   await shot('model')
+  await $('.jt-step-nav button').click()
+  await page.waitForFunction(() => document.querySelector('.jt-log strong')?.innerText.includes('230 /'))
+  await $('.live-button').click()
+  await page.waitForFunction(() => document.querySelector('.jt-log strong')?.innerText.includes('231 /'))
+  await $('.mf-js-toggle').click()
+  await $('.mf-js-explore').waitFor()
+  await $('.mf-js-explore button').last().click()
+  await page.waitForTimeout(480)
+  await shot('expanded')
+  assert.equal(await $('.mf-job-scene').getAttribute('data-expanded'), 'true')
+  await $('.mf-js-toggle').click()
+  await $('[data-page=process]').click()
+  const jobRow = $('.vx-procs tr[data-pid="42"][data-gpu="2"]')
+  await jobRow.waitFor()
+  await $('.vp-filter').selectOption('step')
+  assert.match(await jobRow.innerText(), /Qwen/)
+  assert.match(await jobRow.innerText(), /231/)
+  await shot('process')
+  await jobRow.locator('.vp-job').click()
+  await $('.jt-log').waitFor()
+  assert.match(await $('.jt-log strong').innerText(), /231 \/ 2000/)
   await page.setViewportSize({ width: 780, height: 620 })
   await shot('narrow')
   assert.ok(await $('.jt-root').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
@@ -154,6 +176,64 @@ print(json.dumps([row(i) for i in range(12)]))
   const saved = (await posts()).filter((m) => m.type === 'save').at(-1)
   assert.ok(saved.text.includes('fixture-2'))
   assert.doesNotMatch(saved.text, /observation|Qwen|logAt/)
+  const request = async (type) => (await posts()).filter((m) => m.type === type).at(-1)
+  const first = end - 8640000
+  const series = [0, 1, 2].map((n) => ({ ...frame(4 + n).sample, ts: first + n * 1000 }))
+  const records = [
+    { start: first, end: first + 2000, count: 3 },
+    { start: first - 214000, end: first - 24000, count: 191 },
+  ]
+  await $('.records-open').click()
+  await page.waitForFunction(() => window.out.some((m) => m.type === 'recordings'))
+  const requestId = (await request('recordings')).id
+  const batch = { type: 'recordings', host, id: requestId, windows: records, more: true }
+  await send({ ...batch, id: requestId - 1 })
+  await send({ ...batch, host: 'stale.invalid' })
+  assert.equal(await $('.rl-row').count(), 0)
+  await send(batch)
+  await $('.rl-play').first().waitFor()
+  await shot('recordings')
+  await $('.rl footer button').last().click()
+  await page.waitForFunction((id) => window.out.some((m) => m.type === 'recordings' && m.id > id), requestId)
+  const older = await request('recordings')
+  assert.equal(older.through, records.at(-1).start - 1)
+  await send({
+    ...batch,
+    id: older.id,
+    windows: [{ start: first - 300000, end: first - 300000, count: 1 }],
+    more: false,
+  })
+  await $('.rl footer button').first().click()
+  await page.waitForFunction((id) => window.out.some((m) => m.type === 'recordings' && m.id > id), older.id)
+  await send({ ...batch, id: (await request('recordings')).id })
+  await $('.rl-play').first().click()
+  await page.waitForFunction((ts) => window.out.some((m) => m.type === 'history' && m.start === ts), first)
+  const clip = await request('history')
+  assert.equal(clip.end, first + 2000)
+  const clipMessage = { type: 'history', id: clip.id, host }
+  await send({
+    ...clipMessage,
+    lines: [
+      '{',
+      'null',
+      JSON.stringify(frame(47).sample),
+      JSON.stringify({ ...series[0], host: 'wrong' }),
+      ...series.map((x) => JSON.stringify(x)),
+    ],
+    done: true,
+  })
+  await page.waitForFunction(() => document.querySelector('.live-indicator')?.innerText === '回放')
+  await send(frame(47))
+  await page.waitForFunction(() => document.querySelector('.live-indicator')?.innerText === '已暂停')
+  assert.match(await $('.jt-log strong').innerText(), /221 \/ 2000/)
+  assert.equal(await $('.jt-sm .jt-point').count(), 3)
+  assert.equal(await $('.measured').innerText(), '历史实测')
+  assert.equal((await posts()).filter((e) => e.type === 'connect').length, 1)
+  await $('.live-button').click()
+  await page.waitForFunction(() => document.querySelector('.jt-log strong')?.innerText.includes('231 /'))
+  await send({ ...clipMessage, lines: [JSON.stringify(series[1])], done: true })
+  assert.equal(await $('.jt-sm .jt-point').count(), 48)
+  console.log('PASS indexed recording selection, isolation, playback, return to live and process navigation')
   // A missed frame should hide old readouts while preserving the camera.
   await send(frame(49, true))
   await $('.jt-missing').waitFor()

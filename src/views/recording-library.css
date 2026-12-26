@@ -1,0 +1,137 @@
+.rl {
+  padding: 0;
+  margin: auto;
+  width: min(640px, 94vw);
+  max-height: 88vh;
+  border: 1px solid var(--float-border);
+  border-radius: 16px;
+  box-shadow: 0 24px 80px var(--modal-shadow);
+  background: var(--modal);
+  color: var(--text);
+}
+.rl::backdrop {
+  background: var(--scrim);
+  backdrop-filter: blur(6px);
+}
+.rl-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: 86vh;
+}
+.rl header,
+.rl-controls,
+.rl-controls label,
+.rl-row,
+.rl footer,
+.rl-play {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.rl header,
+.rl-controls,
+.rl footer {
+  padding: 12px 20px;
+}
+.rl header b {
+  font-size: 15px;
+}
+.rl header > svg {
+  color: var(--teal);
+}
+.rl-controls {
+  border-block: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+.rl-controls .pick {
+  min-width: 0;
+  max-width: 48%;
+  color: var(--text);
+}
+.rl-controls .pick span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.rl-controls input {
+  color: var(--text);
+  font: 12px var(--mono);
+  padding: 6px;
+  border-radius: 6px;
+  background: var(--input);
+  border: 1px solid var(--input-border);
+}
+.rl-controls button {
+  color: var(--teal);
+}
+.rl-rows {
+  min-height: 100px;
+  overflow: auto;
+  padding: 0 20px 15px;
+  background: var(--bg);
+}
+.rl-rows h3 {
+  margin: 16px 0 5px;
+  color: var(--dim);
+  font: 550 12px var(--mono);
+}
+.rl-row {
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.rl-row:hover {
+  background: var(--hover);
+}
+.rl-inspect {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  align-items: center;
+  min-width: 0;
+  gap: 3px 8px;
+  text-align: left;
+}
+.rl-inspect span {
+  font: 13px var(--mono);
+}
+.rl-inspect:hover span {
+  color: var(--active-text);
+}
+.rl-inspect small {
+  grid-column: 2;
+  color: var(--dim);
+  font-size: 11px;
+}
+.rl-inspect svg {
+  grid-row: span 2;
+  color: var(--muted);
+}
+.rl-play {
+  color: var(--active-text);
+  background: var(--active-bg);
+  border-radius: 7px;
+  padding: 7px 12px;
+  font-weight: 550;
+  font-size: 12px;
+}
+.rl-play:hover {
+  background: var(--active-control);
+  box-shadow: inset 0 0 0 1px var(--teal);
+}
+.rl footer {
+  color: var(--dim);
+  border-top: 1px solid var(--line);
+  font-size: 11.5px;
+}
+.rl footer span {
+  flex: 1;
+}
+.rl-empty {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  height: 180px;
+  color: var(--dim);
+}

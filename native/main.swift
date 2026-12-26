@@ -322,6 +322,20 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
           self?.send(["type": "training", "id": request, "result": result])
         }
       }
+    case "recordings":
+      guard let id = data["id"] as? Int else { return }
+      let now = Int(Date().timeIntervalSince1970 * 1000)
+      let end = min(now, data["through"] as? Int ?? now)
+      let hours = min(720, max(1, data["hours"] as? Int ?? 24))
+      guard collector.aliases().contains(host) else {
+        send(["type": "recordings", "host": host, "id": id, "windows": [], "more": false])
+        return
+      }
+      withStore { [weak self] db in
+        let page = try db.recordings(host: host, since: now - hours * 3_600_000, through: end)
+        let windows = page.windows.map { ["start": $0.start, "end": $0.end, "count": $0.count] }
+        self?.send(["type": "recordings", "host": host, "id": id, "windows": windows, "more": page.more])
+      }
     case "recent":
       let aliases = collector.aliases()
       let now = Int(Date().timeIntervalSince1970 * 1000)

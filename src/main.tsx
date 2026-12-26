@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   ChevronRight,
@@ -17,7 +17,7 @@ import {
   Waypoints,
   X,
 } from 'lucide-react'
-import { native, send } from './desktop'
+import { native, send, type Clip } from './desktop'
 import { servers, type Scenario } from './demo'
 import { avg, fmt, lookup, nearestBefore, online, stamp, summary, torchDevice } from './model'
 import { connectionHelp } from './connectionHelp'
@@ -38,6 +38,7 @@ import Sidebar, { nav, type Page } from './Sidebar'
 import { jobsAt, previewStart, priority, type Job } from './views/jobs'
 const JobTwin = lazy(() => import('./views/JobTwin'))
 import SceneTools from './SceneTools'
+import RecordingLibrary from './views/RecordingLibrary'
 const empty: Sample[] = []
 function App() {
   const [cfg, setCfg] = useState<Settings>(() => ({
@@ -52,6 +53,9 @@ function App() {
   const [page, setPage] = useState<Page>(native ? 'overview' : 'twin')
   const [name, setName] = useState(native ? '' : servers[0])
   const [archiveEnd, setArchiveEnd] = useState<number>()
+  const [clip, setClip] = useState<Clip>()
+  const [library, openLibrary] = useState(false)
+  const pendingPlay = useRef(false)
   const opening = useRef(native)
   const autoSelect = useRef<string | null>(null)
   const replayLatest = useRef(false)
@@ -90,6 +94,7 @@ function App() {
     alarms,
     visible,
     loading,
+    archive,
     connect: switchConnection,
     clear,
   } = useSources({
@@ -101,6 +106,7 @@ function App() {
     host: name,
     range,
     archiveEnd,
+    clip,
     recent(host, ts) {
       if (!opening.current || !host || !Number.isFinite(ts)) return
       opening.current = false
@@ -118,7 +124,7 @@ function App() {
   })
   const cluster = !name
   const host = hosts.find((h) => h.name === name)
-  const rows = host?.rows ?? empty
+  const rows = clip ? (archive ?? empty) : (host?.rows ?? empty)
   const sample = at === null ? host?.sample : lookup(rows, at)
   useLayoutEffect(() => {
     if (!sample?.gpus.length || sample.host !== autoSelect.current || demo) return
@@ -133,7 +139,7 @@ function App() {
       : undefined
   const jobFrame =
     sample ?? (prior && at != null && at - prior.ts <= prior.interval * 2000 ? prior : undefined)
-  const jobs = jobsAt(jobFrame)
+  const jobs = useMemo(() => jobsAt(jobFrame), [jobFrame])
   const automatic = jobs.find((j) => priority(j) > 0)
   const job = jobMode === 'auto' ? automatic : jobs.find((j) => j.key === jobMode)
   const inJob =
@@ -162,6 +168,33 @@ function App() {
   const current = nav.find((n) => n[0] === page)!
   const refEnd = useRef(0)
   refEnd.current = rows.at(-1)?.ts ?? 0
+  function showRecording(next: Clip, playClip: boolean) {
+    opening.current = false
+    openLibrary(false)
+    if (small) collapse(true)
+    setName(next.host)
+    setArchiveEnd(next.end)
+    setClip(next)
+    select(null)
+    setJobMode('auto')
+    autoSelect.current = next.host
+    angle('reset')
+    seek(playClip ? next.start : next.end)
+    pendingPlay.current = playClip && next.count > 1
+    setPage('twin')
+    expand(true)
+  }
+  useEffect(() => {
+    if (!clip || !archive) return
+    const autoplay = pendingPlay.current
+    pendingPlay.current = false
+    if (archive.length && autoplay) {
+      setAt(archive[0].ts)
+      setPlaying(archive.length > 1)
+    }
+    if (archive.length !== clip.count)
+      warn(z ? '本地记录有缺失，已显示仍可用的采样。' : 'Some samples are no longer available.')
+  }, [clip, archive])
   function connect(host: string, on: boolean) {
     opening.current = false
     replayLatest.current = false
@@ -180,6 +213,13 @@ function App() {
     if (delta.interval && !archiveEnd) seek(null)
   }
   function seek(t: number | null) {
+    pendingPlay.current = false
+    if (t == null && clip) {
+      setClip(undefined)
+      setArchiveEnd(undefined)
+      setJobMode('auto')
+      autoSelect.current = name
+    }
     replayLatest.current = false
     setPlaying(false)
     setAt(t)
@@ -210,6 +250,7 @@ function App() {
       return
     }
     setArchiveEnd(undefined)
+    setClip(undefined)
     setName(n)
     const frame = hosts.find((h) => h.name === n)?.sample
     select(n ? (torchDevice(frame)?.index ?? frame?.gpus[0]?.index ?? 0) : null)
@@ -258,7 +299,7 @@ function App() {
     const first = rows[0]?.ts
     if (!first) return
     if (at === null || at >= refEnd.current)
-      setAt(Math.max(first, refEnd.current - (page === 'timeline' ? range : 60) * 1000))
+      setAt(clip ? first : Math.max(first, refEnd.current - (page === 'timeline' ? range : 60) * 1000))
     setPlaying(true)
   }
   useEffect(() => {
@@ -281,20 +322,21 @@ function App() {
         a == null
           ? null
           : a + elapsed * speed >= refEnd.current
-            ? hasLive
+            ? hasLive && !clip
               ? null
               : refEnd.current
             : a + elapsed * speed,
       )
     }, 120)
     return () => clearInterval(id)
-  }, [speed, playing, hasLive])
+  }, [speed, playing, hasLive, clip])
   useEffect(() => {
-    if (at == null || (!hasLive && at >= refEnd.current)) setPlaying(false)
-  }, [at, hasLive])
+    if (at == null || ((!hasLive || clip) && at >= refEnd.current)) setPlaying(false)
+  }, [at, hasLive, clip])
   useEffect(() => {
     const resize = () => setWidth(window.innerWidth)
     const key = (e: KeyboardEvent) => {
+      if (library) return
       if (e.key === 'Escape') {
         if (showPrefs) return prefs(false)
         help(false)
@@ -315,7 +357,7 @@ function App() {
       window.removeEventListener('resize', resize)
       window.removeEventListener('keydown', key)
     }
-  }, [focused, showPrefs])
+  }, [focused, showPrefs, library])
   useEffect(() => {
     document.documentElement.lang = z ? 'zh-CN' : 'en'
     try {
@@ -364,9 +406,14 @@ function App() {
       setFocused(false)
     }
   }, [selected, sample])
+  const cutoff = at == null ? rows.length : nearestBefore(rows, at) + 1
+  const displayHistory = useMemo(
+    () => (cutoff === rows.length ? rows : rows.slice(0, cutoff)),
+    [rows, cutoff],
+  )
   const view: ViewProps = {
     sample,
-    history: at == null ? rows : rows.filter((s) => s.ts <= at),
+    history: displayHistory,
     lang,
     selected,
     onFocus: (i) => {
@@ -525,6 +572,17 @@ function App() {
               </b>
             )}
             <div className="spacer" />
+            {!demo && !trace && hosts.length > 0 && (
+              <Icon
+                icon={History}
+                className="records-open"
+                label={z ? '本地记录' : 'Recordings'}
+                onClick={() => {
+                  opening.current = false
+                  openLibrary(true)
+                }}
+              />
+            )}
             {loading && <RefreshCw size={13} className="loading" />}
             {!demo && !trace && host && connectButton(host)}
             <div
@@ -652,6 +710,7 @@ function App() {
                                 selected: trace,
                                 locate: (row, gpu) => {
                                   pick(row.host)
+                                  setClip(undefined)
                                   setArchiveEnd(row.ts)
                                   setName(row.host)
                                   select(gpu ?? null, gpu != null)
@@ -799,7 +858,13 @@ function App() {
                     ) : page === 'gpu' ? (
                       <Monitor {...view} onSeek={seek} range={range} onRange={setRange} />
                     ) : (
-                      <Processes {...view} />
+                      <Processes
+                        {...view}
+                        onJob={(next) => {
+                          showJob(next)
+                          setPage('twin')
+                        }}
+                      />
                     )}
                   </Suspense>
                 </Guard>
@@ -835,6 +900,16 @@ function App() {
               setCount(n)
               pick(servers[0])
             }}
+          />
+        )}
+        {library && !demo && (
+          <RecordingLibrary
+            hosts={hosts}
+            name={name}
+            lang={lang}
+            hours={cfg.hours}
+            open={showRecording}
+            dismiss={() => openLibrary(false)}
           />
         )}
         {warning && (

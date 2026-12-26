@@ -76,6 +76,24 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(command("python", "-c", "print('abc')", "--num-layers", "4"), {})
         self.assertEqual(command("python", "other.py", "--model", "/Llama/unrelated"), {})
 
+    def test_explicit_dotted_options_and_trainer_aliases(self):
+        actual = command(
+            "python", "-m", "torchtitan.train", "--model.name", "llama3",
+            "--training.seq_len=4096", "--training.global_batch_size", "64",
+            "--parallelism.tensor_parallel_degree=2", "--parallelism.pipeline_parallel_degree=4",
+            "--parallelism.context_parallel_degree=1", "--parallelism.expert_parallel_degree=8",
+            "--parallelism.data_parallel_shard_degree=4", "--parallelism.data_parallel_replicate_degree=2")
+        self.assertEqual(actual, dict(family="Llama", seq=4096, batch=64, tp=2, pp=4, cp=1, ep=8))
+        actual = command("python", "run_clm_no_trainer.py", "--base_model_name_or_path=org/Mixtral-8x7B",
+                         "--model_dim=2048", "--attention_heads", "16", "--moe_num_experts", "8",
+                         "--max_sequence_length=2048", "--data_parallel_degree=4", "--num_key_value_heads=8",
+                         "--moe-router-topk=2", "--per_device_train_batch_size=2")
+        self.assertEqual(actual, dict(launcher="Transformers", family="Mixtral", hidden=2048, heads=16,
+                                      experts=8, seq=2048, dp=4))
+        self.assertEqual(command("python", "train.py", "--seq-length=32", "--training.seq_len=64",
+                                 "--tp=4", "--tensor_parallel_degree=2", "--hf-model=GPT",
+                                 "--model.name=qwen2", "--moe-num-experts", "4", "8"), {})
+
     def test_repeats_and_limits(self):
         self.assertEqual(command("python", "train.py", "--num-layers=12", "--num_layers=13",
                                  "--hidden-size", "24", "--hidden_size=24", "--heads", "1",
@@ -118,6 +136,40 @@ class LogTests(unittest.TestCase):
         self.assertEqual(line('{"global_step": 2,"train/loss":0.1,"train/learning_rate":0.2}'),
                          dict(step=2, loss=0.1, lr=0.2))
         self.assertEqual(line("{'loss': 1.2, 'learning_rate': 1e-4, 'epoch': 0.3}"), {})
+
+    def test_ranked_trainer_and_text_progress(self):
+        cases = [
+            "[rank0]: {'train/loss': 2.4, 'train/learning_rate': 3e-5, 'train/global_step': 8, "
+            "'train/max_steps': 120, 'train/epoch': 0.3, 'train/grad_norm': 0.1}",
+            '[Rank 1]: {"train/step":8,"train/total_steps":120,"train/lr":3e-5,"train/lm_loss":2.4}',
+            "[rank3]:[2026-01-15 11:01:23] iteration  8 / 120 | elapsed time per iteration: 142 ms | "
+            "throughput per GPU (TFLOP/s/GPU): 54 | learning rate: 3e-05 | lm loss: 2.4 | loss scale: 512",
+            "Epoch: [2] Step: [8/120]  Loss 2.4 (2.2) | LR: 0.00003",
+            "Step 8/120 | epoch: 0.1 | Loss: 2.4 | LR: 3e-5",
+            "[Epoch 2/3][Step 8/120]: Loss=2.4, learning_rate=3e-5",
+            "Train/step=8 | train/total_steps=120 | train/loss=2.4 | train/lr=3e-5",
+        ]
+        for text in cases:
+            with self.subTest(record=text):
+                self.assertEqual(line(text), dict(step=8, total=120, loss=2.4, lr=3e-5))
+
+    def test_nested_eval_and_ambiguous_progress_never_merged(self):
+        previous = "step 7 | lr=0.001\n"
+        for text in (
+                "{'train/global_step': 8, 'metrics': {'eval_loss': 2.1}}",
+                "{'step': 8, 'metrics': {'loss': 2.4}}",
+                "{'step': 8, 'evalAccuracy': 0.7, 'loss': 2.1}",
+                "{'step': 8, 'train/global_step': 8, 'loss': 3}",
+                "{'step': 8} {'loss': 3}", "[rank0]: step=8 | [rank1]: loss=1",
+                "step 8 | details=(score=1, loss=3, lr=2e-5)", "step 8 | details=[x, loss=3, y]",
+                "step 8 | details=[x, loss=3", "Step 8 | [Step 9/120] loss=2", "step 8\u2028loss=2",
+                "Train Epoch: 1 [64/60000 (0%)] Loss: 2.3", "Epoch: [0][10/100] Loss 4.1",
+                "[rank0]: {'loss': 4.3, 'epoch': 0.30, 'learning_rate': 3e-5}",
+                "8/120 [00:03<00:41, 2.67it/s]"):
+            with self.subTest(record=text):
+                self.assertEqual(line(previous + text), dict(step=7, lr=0.001))
+        self.assertEqual(line(previous + "[rank0]: {'train/global_step': 8, 'train/loss': 0}"),
+                         dict(step=8, loss=0.0))
 
     def test_common_text(self):
         for text in ("step 3/40 | loss: 1.3 | lr: 2e-5", "global_step=3 total_steps=40 loss=1.3 lr=2e-5",

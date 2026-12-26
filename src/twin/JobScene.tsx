@@ -1,10 +1,23 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { Cpu, Grid3X3, Layers3, Minus, Plus, RotateCcw } from 'lucide-react'
+import {
+  Cpu,
+  Grid3X3,
+  Layers3,
+  Minus,
+  Plus,
+  RotateCcw,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  CircuitBoard,
+  AlignJustify,
+} from 'lucide-react'
 import type { Lang } from '../types'
 import { fmt, gib } from '../model'
 import { studio } from './palette'
-import { jobStage, type JobFrame } from './jobStage'
-import { layerCount, maxSheets, processSM } from './jobLayers'
+import { jobStage, type JobFrame, type JobView } from './jobStage'
+import { layerCount, maxSheets, processSM, sheetRange } from './jobLayers'
 import './jobScene.css'
 
 export default function JobScene(props: JobFrame & { lang: Lang }) {
@@ -17,6 +30,22 @@ export default function JobScene(props: JobFrame & { lang: Lang }) {
   const layers = layerCount(job.layers)
   const sheets = Math.min(layers ?? 1, maxSheets)
   const sampled = layers != null && layers > maxSheets
+  const [mode, setMode] = useState<JobView>('iso')
+  const [choice, select] = useState(-1)
+  const opened = sheets > 1 && choice >= 0
+  const index = opened ? Math.min(choice, sheets - 1) : -1
+  const range = opened && layers ? sheetRange(layers, index) : ''
+  function inspect(i: number) {
+    select(i)
+    setMode((previous) => (previous === 'card' ? 'iso' : previous))
+  }
+  function fold() {
+    select(-1)
+    setMode('iso')
+  }
+  useLayoutEffect(() => {
+    select(-1)
+  }, [layers, job.started])
   const detail =
     gpu.vendor === 'Ascend'
       ? z
@@ -37,7 +66,7 @@ export default function JobScene(props: JobFrame & { lang: Lang }) {
       dot: node.querySelector<SVGCircleElement>('.mf-js-' + id + '-lead circle')!,
     }))
     try {
-      stage.current = jobStage(holder.current!, props, tags, () => fail(true))
+      stage.current = jobStage(holder.current!, props, tags, () => fail(true), inspect)
     } catch (e) {
       console.error('Job WebGL unavailable', e)
       fail(true)
@@ -48,8 +77,8 @@ export default function JobScene(props: JobFrame & { lang: Lang }) {
     }
   }, [])
   useLayoutEffect(() => {
-    stage.current?.sync(props)
-  }, [gpu, job, theme, lang, props.animate, props.reduced])
+    stage.current?.sync(props, mode, index)
+  }, [gpu, job, theme, lang, props.animate, props.reduced, mode, index])
   const sm = processSM(gpu, job.sm)
   return (
     <div
@@ -57,6 +86,8 @@ export default function JobScene(props: JobFrame & { lang: Lang }) {
       className="mf-job-scene"
       style={{ background: studio[theme].backdrop }}
       data-layers={layers ? sheets : undefined}
+      data-view={mode}
+      data-expanded={opened}
     >
       <div className="mf-js-canvas" ref={holder} aria-label={detail} role="img" />
       {!failed ? (
@@ -82,12 +113,90 @@ export default function JobScene(props: JobFrame & { lang: Lang }) {
                 type="button"
                 title={label}
                 aria-label={label}
-                onClick={() => stage.current?.control(action)}
+                onClick={() => {
+                  if (action === 'reset') setMode('iso')
+                  stage.current?.control(action)
+                }}
               >
                 <Icon size={14} />
               </button>
             ))}
           </div>
+          <div className="mf-js-presets" role="group" aria-label={z ? '机位' : 'Presets'}>
+            {(
+              [
+                ['front', AlignJustify, z ? '正面' : 'Front'],
+                ['card', CircuitBoard, z ? '封装特写' : 'Package close-up'],
+              ] as const
+            ).map(([id, Icon, label]) => (
+              <button
+                type="button"
+                key={id}
+                title={label}
+                aria-label={label}
+                aria-pressed={mode === id}
+                onClick={() => {
+                  if (id === 'card') select(-1)
+                  setMode(mode === id ? 'iso' : id)
+                }}
+              >
+                <Icon size={14} />
+              </button>
+            ))}
+          </div>
+          {sheets > 1 && (
+            <div className="mf-js-sheets">
+              <button
+                type="button"
+                className="mf-js-toggle"
+                aria-label={opened ? (z ? '收起' : 'Fold') : z ? '展开层组' : 'Explore layers'}
+                aria-expanded={opened}
+                onClick={() => (opened ? fold() : inspect(Math.floor((sheets - 1) / 2)))}
+                title={
+                  z
+                    ? '从 1 开始分组，仅浏览结构，无法推断执行层'
+                    : 'One-based layer groups, independent of execution'
+                }
+              >
+                {opened ? <ChevronsDownUp size={14} /> : <ChevronsUpDown size={14} />}
+                <span>{opened ? (z ? '收起' : 'Fold') : z ? '展开层组' : 'Explore layers'}</span>
+              </button>
+              {opened && (
+                <div className="mf-js-explore">
+                  <div>
+                    <button
+                      type="button"
+                      disabled={!index}
+                      aria-label={z ? '上一组' : 'Previous group'}
+                      onClick={() => select(index - 1)}
+                    >
+                      <ChevronLeft size={13} />
+                    </button>
+                    <output>
+                      {z ? '第 ' + range + ' 层' : (range.includes('–') ? 'Layers ' : 'Layer ') + range}
+                    </output>
+                    <button
+                      type="button"
+                      disabled={index === sheets - 1}
+                      aria-label={z ? '下一组' : 'Next group'}
+                      onClick={() => select(index + 1)}
+                    >
+                      <ChevronRight size={13} />
+                    </button>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max={sheets - 1}
+                    value={index}
+                    aria-label={z ? '结构分组' : 'Layer group'}
+                    aria-valuetext={range}
+                    onChange={(e) => select(+e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+          )}
         </>
       ) : (
         <div className="mf-js-error" role="status">
@@ -100,10 +209,12 @@ export default function JobScene(props: JobFrame & { lang: Lang }) {
           <b>
             {layers
               ? z
-                ? layers + ' 层' + (sampled ? ' · 抽样 ' + sheets + ' 片' : ' · 结构示意')
+                ? layers +
+                  ' 层' +
+                  (opened ? ' · 结构浏览' : sampled ? ' · 抽样 ' + sheets + ' 片' : ' · 结构示意')
                 : layers +
                   (layers === 1 ? ' layer · ' : ' layers · ') +
-                  (sampled ? sheets + ' shown' : 'schematic')
+                  (opened ? 'structure' : sampled ? sheets + ' shown' : 'schematic')
               : z
                 ? '进程阵列'
                 : 'Process array'}

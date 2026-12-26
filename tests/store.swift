@@ -188,6 +188,34 @@ private func capacity(_ file: URL) throws {
     print("✓ Size eviction handles identical timestamps on multiple hosts")
 }
 
+private func recordingWindows(_ file: URL) throws {
+    let db = try Store(url: file)
+    let name = "node'quoted"
+    for i in 0...900 {
+        try db.append(sample(epoch + 500 * i, host: name))
+    }
+    try db.append(sample(epoch + 999))
+    let base = epoch + hour
+    for i in 0...30 { try db.append(sample(base + 30_000 * i, host: name)) }
+    let last = base + 930_001
+    try db.append(sample(last, host: name))
+    let first = try db.recordings(host: name, since: epoch, through: last, limit: 2)
+    try check(first.more && first.windows == [
+        Store.Recording(start: last, end: last, count: 1),
+        Store.Recording(start: base + 30_000, end: base + 900_000, count: 30)
+    ], "Should split gaps over 30s and keep clips shorter than 15 minutes")
+    let older = try db.recordings(host: name, since: epoch, through: first.windows.last!.start - 1)
+    try check(!older.more && older.windows == [
+        Store.Recording(start: base, end: base, count: 1),
+        Store.Recording(start: epoch + 500, end: epoch + 450_000, count: 900),
+        Store.Recording(start: epoch, end: epoch, count: 1)
+    ], "A cursor should not skip, repeat, mix hosts or exceed the frame limit")
+    let trimmed = try db.recordings(host: name, since: epoch + 500, through: epoch + 1000)
+    try check(trimmed.windows.first?.count == 2 && !trimmed.more, "Inclusive cutoff")
+    try check(try db.recordings(host: "absent", since: epoch, through: last).windows.isEmpty, "Unknown host")
+    print("✓ Recording pagination, host isolation, gaps and frame bounds")
+}
+
 @main struct StoreTests {
     static func main() {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -198,6 +226,7 @@ private func capacity(_ file: URL) throws {
             try check(try timestamps(Store(url: file)) == [epoch, epoch + 1, epoch + 2, epoch + 4, epoch + 5], "Reopen lost rows")
             print("✓ Reopening an existing history")
             try retention(root.appendingPathComponent("retention/data.sqlite"))
+            try recordingWindows(root.appendingPathComponent("recordings/data.sqlite"))
             try capacity(root.appendingPathComponent("capacity/data.sqlite"))
         } catch {
             FileHandle.standardError.write(Data("Test failed: \(error)\n".utf8))

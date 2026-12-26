@@ -167,3 +167,44 @@ extension Store {
     return latest
   }
 }
+
+extension Store {
+  /// A recording is a bounded window of local samples, not a claim about a
+  /// training run. Read only the indexed timestamps, newest first.
+  struct Recording: Equatable {
+    var start: Int
+    let end: Int
+    var count: Int
+  }
+
+  func recordings(host: String, since: Int, through: Int, limit: Int = 32) throws
+    -> (windows: [Recording], more: Bool)
+  {
+    guard !host.isEmpty, through >= since, limit > 0 else { return ([], false) }
+    var st: OpaquePointer?
+    try check(sqlite3_prepare_v2(db,
+      "SELECT ts FROM samples WHERE host=? AND ts BETWEEN ? AND ? ORDER BY ts DESC", -1, &st, nil))
+    defer { sqlite3_finalize(st) }
+    try check(sqlite3_bind_text(st, 1, host, -1, transient))
+    try check(sqlite3_bind_int64(st, 2, Int64(since)))
+    try check(sqlite3_bind_int64(st, 3, Int64(through)))
+    var windows = [Recording]()
+    while true {
+      let rc = sqlite3_step(st)
+      guard rc == SQLITE_ROW else {
+        try check(rc)
+        return (windows, false)
+      }
+      let ts = Int(sqlite3_column_int64(st, 0))
+      if let last = windows.last, last.start - ts <= 30_000,
+        last.end - ts < 900_000, last.count < 900
+      {
+        windows[windows.count - 1].start = ts
+        windows[windows.count - 1].count += 1
+      } else {
+        if windows.count == min(limit, 32) { return (windows, true) }
+        windows.append(Recording(start: ts, end: ts, count: 1))
+      }
+    }
+  }
+}
