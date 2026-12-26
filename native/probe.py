@@ -8,12 +8,22 @@ import pwd
 import re
 import select
 import shutil
+import stat
 import subprocess
 import sys
+import threading
 import time
 
 MIB = 1024 * 1024
 GIB = MIB * 1024
+
+# The bundled stdin script prepends the pure parser. Unit tests can instead
+# import its local source. Never look for a parser package on a monitored host.
+if __name__ != "__main__" and "observation_args" not in globals():
+    try:
+        from observation import observation_args, observation_log
+    except ImportError:
+        pass
 
 
 def timestamp():
@@ -85,33 +95,43 @@ def username(uid):
         return None
 
 
-def start_ticks(pid):
-    """Linux /proc stat field 22. The comm in parentheses may contain spaces or ')'."""
-    fields = read("/proc/%d/stat" % pid).rsplit(")", 1)
+def process_ticks(pid, data):
+    """Linux stat fields 22 (identity), 14 and 15 (process-wide CPU time)."""
+    fields = data.rsplit(")", 1)
     if len(fields) != 2 or not fields[0].startswith("%d (" % pid):
-        return None
-    value = value_at(fields[1].split(), 19)
-    return int(value) if value and value.isdigit() else None
+        return None, None
+    words = fields[1].split()
+    if len(words) < 20 or not re.fullmatch(r"[0-9]{1,20}", words[19]):
+        return None, None
+    started = int(words[19]) or None
+    ticks = sum(map(int, words[11:13])) if all(re.fullmatch(r"[0-9]{1,20}", x) for x in words[11:13]) else None
+    return started, ticks
+
+
+def start_ticks(pid):
+    return process_ticks(pid, read("/proc/%d/stat" % pid))[0]
 
 
 class ProcessRecord(dict):
-    # The identity check is local to this probe; only dictionary fields go on the wire.
-    __slots__ = ("started",)
+    # Only explicit dictionary fields go on the wire.
+    __slots__ = ("started", "ticks", "at", "uid")
 
 
 def process(gpu, pid, memory, name=None):
-    # Only read the executable, never command arguments or environment variables.
+    # Base metadata contains the executable, never raw arguments or environment.
     root = "/proc/%d" % pid
-    owner = elapsed = executable = None
+    uid = owner = elapsed = executable = None
     try:
-        owner = username(os.stat(root).st_uid)
+        uid = os.stat(root).st_uid
+        owner = username(uid)
     except OSError:
         pass
     try:
         executable = os.readlink(root + "/exe")[:256]
     except OSError:
         pass
-    ticks = start_ticks(pid)
+    ticks, cpu = process_ticks(pid, read(root + "/stat"))
+    at = time.monotonic()
     try:
         if ticks is not None:
             started = ticks / os.sysconf("SC_CLK_TCK")
@@ -122,7 +142,144 @@ def process(gpu, pid, memory, name=None):
     record = ProcessRecord(gpu=gpu, pid=pid, memory=memory, name=os.path.basename(name) if name else "—",
                            elapsed=elapsed, user=owner, command=executable, framework=None)
     record.started = ticks
+    record.uid, record.ticks, record.at = uid, cpu, at
     return record
+
+
+def _proc_bytes(folder, key, limit):
+    """Read one fixed procfs entry. Reject short, incomplete cmdline reads."""
+    fd = os.open(key, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    try:
+        data = b""
+        for _ in range(8):
+            chunk = os.read(fd, limit + 1 - len(data))
+            if not chunk:
+                return data
+            data += chunk
+            if len(data) > limit:
+                break
+        return b""
+    finally:
+        os.close(fd)
+
+
+def _same_owner(folder, pid, started, uid):
+    # Procfs may show root ownership for a non-dumpable process. Require the
+    # real, effective, saved and filesystem UIDs to match before reading data.
+    if os.fstat(folder).st_uid != uid:
+        return False
+    status = _proc_bytes(folder, "status", 16384)
+    ids = re.search(br"^Uid:[ \t]+([0-9 \t]+)$", status, re.M)
+    if not ids or ids[1].split() != [str(uid).encode()] * 4:
+        return False
+    data = _proc_bytes(folder, "stat", 8192).decode("utf-8", "replace")
+    return process_ticks(pid, data)[0] == started
+
+
+def _log_name(target):
+    # The link text only classifies a descriptor. It is never opened, saved,
+    # printed or used as a path to another config, checkpoint or log file.
+    path = target.lower()
+    if (not path.startswith("/") or path.startswith(("/dev/", "/proc/", "/sys/", "/etc/", "/run/"))
+            or "/." in path or any(word in path for word in
+                                     ("password", "credential", "secret", "private_key", "access_token"))):
+        return False
+    return bool(re.search(r"(?:^|[/._-])(?:log|stdout|stderr|out|err)(?:\.txt)?$", path))
+
+
+def _regular_log(meta, uid):
+    return (stat.S_ISREG(meta.st_mode) and meta.st_uid == uid and meta.st_nlink == 1
+            and not meta.st_mode & 0o022)
+
+
+def _output(folder, number, uid):
+    path = "fd/%d" % number
+    meta = os.stat(path, dir_fd=folder)
+    if stat.S_ISFIFO(meta.st_mode):
+        return "pipe", {}
+    if stat.S_ISCHR(meta.st_mode):
+        target = os.readlink(path, dir_fd=folder)
+        return ("tty" if re.fullmatch(r"/dev/(?:pts/[0-9]+|tty[0-9]*|console)", target)
+                else "unavailable"), {}
+    if not _regular_log(meta, uid) or not hasattr(os, "O_PATH"):
+        return "unavailable", {}
+    if not _log_name(os.readlink(path, dir_fd=folder)):
+        return "unavailable", {}
+    info = _proc_bytes(folder, "fdinfo/%d" % number, 4096)
+    flags = re.search(br"^flags:[ \t]+([0-7]{1,16})$", info, re.M)
+    if not flags or (int(flags[1], 8) & os.O_ACCMODE) not in (os.O_WRONLY, os.O_RDWR):
+        return "unavailable", {}
+
+    # A writable stdout can be replaced between stat and open. O_PATH pins
+    # the object without doing an I/O open (even if it changed to a pipe).
+    pin = os.open(path, os.O_PATH, dir_fd=folder)
+    try:
+        pinned = os.fstat(pin)
+        if not _regular_log(pinned, uid) or not os.path.samestat(pinned, meta):
+            return "unavailable", {}
+        fd = os.open("/proc/self/fd/%d" % pin, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOATIME", 0))
+    finally:
+        os.close(pin)
+    try:
+        before = os.fstat(fd)
+        if not _regular_log(before, uid) or not os.path.samestat(before, meta):
+            return "unavailable", {}
+        size = min(before.st_size, 32768)
+        data = os.pread(fd, size, before.st_size - size)
+        after = os.fstat(fd)
+        if (not _regular_log(after, uid) or len(data) != size or before.st_mtime_ns != after.st_mtime_ns
+                or before.st_size != after.st_size or not os.path.samestat(os.stat(path, dir_fd=folder), before)):
+            return "file", {}
+        if before.st_size > size:
+            data = data.partition(b"\n")[2]
+        # Only complete lines. Retain the final LF expected by the parser.
+        data = data[:data.rfind(b"\n") + 1]
+        result = observation_log(data) if data and b"\0" not in data else {}
+        if "step" in result and before.st_mtime_ns > 0:
+            result["logAt"] = before.st_mtime_ns // 1_000_000
+            return "file", result
+        return "file", {}
+    finally:
+        os.close(fd)
+
+
+def owner_observation(pid, started):
+    """Only called for an already observed GPU PID with matching procfs owner."""
+    uid = os.getuid()
+    if (not globals().get("MF_JOB_HINTS", True) or uid != os.geteuid() or not started
+            or not callable(globals().get("observation_args")) or not callable(globals().get("observation_log"))):
+        return {}
+    try:
+        folder = os.open("/proc/%d" % pid, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            if not _same_owner(folder, pid, started, uid):
+                return {}
+            try:
+                data = _proc_bytes(folder, "cmdline", 16384)
+            except OSError:
+                data = b""
+            result = observation_args(data) if data.endswith(b"\0") else {}
+            outputs = set()
+            latest = {}
+            for number in (1, 2):
+                if not _same_owner(folder, pid, started, uid):
+                    return {}
+                try:
+                    kind, values = _output(folder, number, uid)
+                    outputs.add(kind)
+                    if values.get("logAt", 0) > latest.get("logAt", 0):
+                        latest = values
+                except OSError:
+                    continue
+            if not _same_owner(folder, pid, started, uid):
+                return {}
+            result.update(latest)
+            result["output"] = next((x for x in ("file", "pipe", "tty") if x in outputs), "unavailable")
+            return result
+        finally:
+            os.close(folder)
+    except (OSError, ValueError, OverflowError):
+        return {}
 
 
 class FrameworkHints:
@@ -176,6 +333,200 @@ class FrameworkHints:
         for key, rows in groups.items():
             for row in rows:
                 row["framework"] = self.labels.get(key)
+
+
+def parse_pmon(text):
+    """Only the two explicit percentage columns, never the command column."""
+    columns, rows = None, {}
+    for line in re.sub(r"\x1b\[[0-9;]*m", "", text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            names = line.lstrip("#").lower().split()
+            if "gpu" in names:
+                fields = ("gpu", "pid", "type", "sm", "mem")
+                if not all(names.count(k) == 1 for k in fields):
+                    return None
+                columns = [names.index(k) for k in fields]
+            continue
+        values = line.split()
+        if columns is None or len(values) <= max(columns):
+            continue
+        gpu, pid, kind, sm, mem = [values[i] for i in columns]
+        if (kind not in ("C", "C+G", "G+C", "M") or not re.fullmatch(r"[0-9]{1,4}", gpu)
+                or not re.fullmatch(r"[1-9][0-9]{0,9}", pid)):
+            continue
+        key = int(gpu), int(pid)
+        if key in rows:
+            rows[key] = {}  # Multiple rows for one PID/card are ambiguous.
+            continue
+        result = {}
+        for field, raw in (("sm", sm), ("mem", mem)):
+            if re.fullmatch(r"[0-9]{1,3}", raw) and int(raw) <= 100:
+                result[field] = int(raw)
+        rows[key] = result
+    return {k: v for k, v in rows.items() if v} if columns else None
+
+
+def pmon_read(stopping, delay):
+    """Bound both the time and the amount read. The child never shares SSH stdin."""
+    if stopping.wait(delay):
+        return None
+    end = time.monotonic() + 2.5
+    child = subprocess.Popen(["nvidia-smi", "pmon", "-s", "u", "-c", "1"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        data = bytearray()
+        fd = child.stdout.fileno()
+        while not stopping.is_set() and time.monotonic() < end and len(data) <= 65536:
+            if not select.select([fd], [], [], 0.1)[0]:
+                continue
+            chunk = os.read(fd, 8192)
+            if not chunk:
+                if child.wait(timeout=0.2) == 0:
+                    return parse_pmon(data.decode("utf-8", "replace"))
+                break
+            data.extend(chunk)
+    finally:
+        child.stdout.close()
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=0.2)
+    return None
+
+
+class ObservationTask:
+    """One outstanding task per source. A stalled filesystem can't queue up work."""
+    def __init__(self, keys, target, *args):
+        self.keys, self.result = set(keys), None
+        self.at, self.done = 0, 0
+
+        def work():
+            try:
+                self.result = target(*args)
+            except Exception:
+                # Optional observations must not interrupt base measurements or
+                # print exception details containing private filenames.
+                pass
+            self.at = timestamp()
+            self.done = time.monotonic()
+
+        self.thread = threading.Thread(target=work, daemon=True)
+        self.thread.start()
+
+
+class Observations:
+    MAX_OWNERS = 8
+    HINT_PERIOD = 5
+    MAX_AGE = 15
+
+    def __init__(self, smi, interval=1):
+        self.smi = smi
+        self.interval = interval
+        self.stopping = threading.Event()
+        self.hints = self.pmon = None
+        self.previous, self.cache = {}, {}
+        self.offset = self.retry = self.next_hint = 0
+        try:
+            self.hz = os.sysconf("SC_CLK_TCK")
+        except (OSError, ValueError):
+            self.hz = 0
+
+    def close(self):
+        self.stopping.set()
+        if self.pmon:
+            self.pmon.thread.join(0.5)
+
+    def owner_batch(self, keys):
+        end = time.monotonic() + 0.25
+        data = {}
+        for key in keys:
+            if self.stopping.is_set() or time.monotonic() >= end:
+                break
+            data[key] = owner_observation(*key)
+        # A stalled filesystem must not make an old result look freshly read.
+        return data if time.monotonic() < end else {}
+
+    def private(self, owners, now):
+        if (not globals().get("MF_JOB_HINTS", True) or not callable(globals().get("observation_args"))
+                or not callable(globals().get("observation_log"))):
+            owners = {}
+        if self.hints:
+            self.hints.keys.intersection_update(owners)
+            if not self.hints.thread.is_alive():
+                task, self.hints = self.hints, None
+                for key in task.keys:
+                    self.cache[key] = task.done, (task.result or {}).get(key, {})
+        self.cache = {k: v for k, v in self.cache.items() if k in owners and now - v[0] <= self.MAX_AGE}
+        for key, (_, values) in self.cache.items():
+            for item in owners[key]:
+                item.update(values)
+        if owners and self.hints is None and now >= self.next_hint:
+            keys = sorted(owners)
+            offset = self.offset % len(keys)
+            batch = (keys[offset:] + keys[:offset])[:self.MAX_OWNERS]
+            self.offset = (offset + len(batch)) % len(keys)
+            self.next_hint = now + self.HINT_PERIOD
+            try:
+                self.hints = ObservationTask(batch, self.owner_batch, batch)
+            except (OSError, RuntimeError):
+                self.next_hint = now + 60
+
+    def hardware(self, active, now, start):
+        if self.pmon:
+            self.pmon.keys.intersection_update(active)
+            if self.pmon.thread.is_alive():
+                return
+            task, self.pmon = self.pmon, None
+            if task.result is None:
+                self.retry = now + 60
+            elif now - task.done <= 5:
+                for key in task.keys:
+                    values = task.result.get(key[:2])
+                    if values:
+                        for item in active[key]:
+                            item.update(values, smAt=task.at)
+        if self.smi and active and now >= self.retry:
+            # A 10 s interval should still produce a recent reading. Start the
+            # one-second pmon window shortly before the next expected sample.
+            delay = max(0, start + self.interval - 2 - now)
+            try:
+                self.pmon = ObservationTask(active, pmon_read, self.stopping, delay)
+            except (OSError, RuntimeError):
+                self.retry = now + 60
+
+    def annotate(self, records, devices, start=None):
+        active, owners, current = {}, {}, {}
+        gpu_ids = {g["index"]: g["uuid"] or pci_id(g["bus"]) for g in devices
+                   if g["vendor"] == "NVIDIA" and g.get("mig") != "Enabled"}
+        now = time.monotonic()
+        for row in records or ():
+            row.pop("observation", None)
+            started, uid = row.started, getattr(row, "uid", None)
+            if not started or started <= 0 or row["pid"] <= 0:
+                continue
+            scope = "unknown" if uid is None else ("owner" if uid == os.getuid() == os.geteuid() else "other")
+            item = dict(started=started, scope=scope)
+            row["observation"] = item
+            key = row["pid"], started
+            if scope == "owner":
+                owners.setdefault(key, []).append(item)
+            gpu = row["gpu"]
+            if gpu_ids.get(gpu):
+                identity = (gpu, row["pid"], started, gpu_ids[gpu], uid)
+                active.setdefault(identity, []).append(item)
+            if getattr(row, "ticks", None) is None:
+                continue
+            # A PID using multiple GPUs has just one process-wide CPU series.
+            at, ticks = current.setdefault(key, (row.at, row.ticks))
+            if key in self.previous:
+                last, old = self.previous[key]
+                if 0 < at - last <= 25 and ticks >= old and self.hz > 0:
+                    item["cpu"] = round(100 * (ticks - old) / self.hz / (at - last), 2)
+        self.previous = current
+        self.hardware(active, now, now if start is None else start)
+        self.private(owners, now)
 
 
 def device(index, name, vendor):
@@ -811,15 +1162,21 @@ def main():
     provider = discover()
     system = SystemProvider()
     frameworks = FrameworkHints()
+    observations = Observations(getattr(provider, "smi", False), interval)
     user = username(os.getuid())
     try:
         while True:
             start = time.monotonic()
             devices, processes, links = provider.sample()
             frameworks.annotate(processes)
+            observations.annotate(processes, devices, start)
             frame = dict(source=provider.source, user=user, gpus=devices, processes=processes, links=links,
                          system=system.sample(), ts=timestamp(), note=provider.note)
             payload = json.dumps(frame, allow_nan=False, separators=(",", ":"))
+            if len(payload) > 1_000_000 and processes:
+                for row in processes:
+                    row.pop("observation", None)
+                payload = json.dumps(frame, allow_nan=False, separators=(",", ":"))
             if len(payload) > 1_000_000:
                 frame.update(processes=None, note="Process list exceeded sample size limit.")
                 payload = json.dumps(frame, allow_nan=False, separators=(",", ":"))
@@ -831,6 +1188,7 @@ def main():
     except BrokenPipeError:
         pass
     finally:
+        observations.close()
         provider.close()
 
 

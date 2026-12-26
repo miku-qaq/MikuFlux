@@ -14,5 +14,6 @@ node tests/appearance.mjs
 node tests/theme-views.mjs
 node tests/training-ui.mjs
 node tests/stream-ui.mjs
+node tests/job-ui.mjs
 node tests/bridge.mjs
 node src/twin/validate.mjs

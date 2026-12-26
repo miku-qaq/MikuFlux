@@ -345,7 +345,7 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
         window.performDrag(with: event)
       }
     case "fullscreen": window.toggleFullScreen(nil)
-    case "connect": collector.connect(host, interval: data["interval"] as? Int ?? 1)
+    case "connect": collector.connect(host, interval: data["interval"] as? Int ?? 1, hints: data["jobHints"] as? Bool ?? true)
     case "disconnect": collector.disconnect(host)
     case "config":
       background = data["background"] as? Bool ?? false

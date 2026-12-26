@@ -1,0 +1,408 @@
+import { useMemo } from 'react'
+import { Activity, ArrowLeft, Blocks, Cpu, ListFilter, Terminal, Waypoints, Info } from 'lucide-react'
+import { fmt, stamp } from '../model'
+import { Select } from '../ui'
+import type { Lang, Sample, Observation } from '../types'
+import { useTheme } from '../theme'
+import JobScene from '../twin/JobScene'
+import { recentJob, type Job, type Point } from './jobs'
+import './job-twin.css'
+
+interface Props {
+  gap: boolean
+  sample: Sample
+  history: Sample[]
+  jobs: Job[]
+  job?: Job
+  lang: Lang
+  animate: boolean
+  reduced: boolean
+  hints: boolean
+  choose: (job: Job) => void
+  board: () => void
+  trace: () => void
+  seek: (ts: number) => void
+}
+function time(ms: number) {
+  return stamp(ms) + '.' + String(Math.trunc(ms) % 1000).padStart(3, '0')
+}
+const pretty = (value?: number) => (value == null ? '—' : Number(value.toPrecision(6)).toString())
+const device = (job: Job) => (job.gpu.vendor === 'Ascend' ? 'NPU ' : 'GPU ') + job.gpu.index
+const framework = (job: Job) => job.observation.launcher ?? (job.process.framework ? 'PyTorch' : undefined)
+const title = (job: Job) => job.observation.family || framework(job) || job.process.name
+
+function Trend({
+  points,
+  end,
+  field,
+  label,
+  now,
+  unit = '',
+  seek,
+  color,
+  z,
+}: {
+  points: Point[]
+  end: number
+  field: 'sm' | 'mem' | 'loss' | 'cpu'
+  label: string
+  now?: number
+  unit?: string
+  seek: (ts: number) => void
+  color: string
+  z: boolean
+}) {
+  const rows = points.flatMap((p) => (p[field] == null ? [] : [{ ...p, value: p[field] }]))
+  const max =
+    field === 'loss'
+      ? Math.max(...rows.map((r) => r.value))
+      : field === 'cpu'
+        ? Math.max(100, ...rows.map((r) => r.value))
+        : 100
+  const min = field === 'loss' ? Math.min(...rows.map((r) => r.value)) : 0
+  const peak = rows.reduce<(typeof rows)[number] | undefined>(
+    (a, b) => (!a || b.value >= a.value ? b : a),
+    undefined,
+  )
+  return (
+    <div className={'jt-trend jt-' + field} style={{ color }}>
+      <header>
+        <span>{label}</span>
+        <b>
+          {pretty(now)}
+          {now != null && unit}
+        </b>
+      </header>
+      {rows.length > 0 && (
+        <div className="jt-plot">
+          {rows.map((p) => {
+            const percent = max === min ? 0.5 : (p.value - min) / (max - min)
+            const name = [stamp(p.ts), p.step != null && 'Step ' + p.step, label, pretty(p.value) + unit]
+              .filter(Boolean)
+              .join(' · ')
+            return (
+              <button
+                className="jt-point"
+                key={p.ts}
+                style={{ left: (p.ts - end + 60000) / 600 + '%', height: 5 + percent * 92 + '%' }}
+                title={name}
+                aria-label={name}
+                onClick={() => seek(p.ts)}
+              >
+                <i />
+              </button>
+            )
+          })}
+          {peak && (
+            <button className="jt-peak" title={z ? '定位峰值' : 'Locate peak'} onClick={() => seek(peak.ts)}>
+              {field === 'loss' ? 'max.' : z ? '峰值' : 'Peak'} {pretty(peak.value)}
+              {unit}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function configRows(o: Observation, z: boolean) {
+  return [
+    [z ? '层数' : 'Layers', o.layers],
+    [z ? '隐藏维度' : 'Hidden', o.hidden],
+    [z ? '注意力头' : 'Heads', o.heads],
+    [z ? '专家数' : 'Experts', o.experts],
+    [z ? '序列长度' : 'Sequence', o.seq],
+    [z ? '批量' : 'Batch', o.batch],
+    ['TP', o.tp],
+    ['PP', o.pp],
+    ['DP', o.dp],
+    ['EP', o.ep],
+    ['CP', o.cp],
+  ] as const
+}
+
+function Details({
+  sample,
+  job,
+  history,
+  seek,
+  z,
+  hints,
+}: {
+  sample: Sample
+  job: Job
+  history: Sample[]
+  seek: Props['seek']
+  z: boolean
+  hints: boolean
+}) {
+  const { process: p, observation: o } = job
+  const points = useMemo(() => recentJob(history, sample, job), [history, sample, job])
+  const params = configRows(o, z).filter(([, v]) => v != null)
+  const own = o.scope === 'owner'
+  const stats = { points, end: sample.ts, seek, z, unit: '%' }
+  const message = !own
+    ? o.scope === 'other'
+      ? z
+        ? '其他账号的任务。未读取启动参数或日志。'
+        : 'Another account. No command arguments or logs read.'
+      : z
+        ? '无法确认进程归属，未读取启动参数或日志。'
+        : 'Unknown process owner. No flags or logs read.'
+    : !hints && !o.family && !params.length && o.step == null
+      ? z
+        ? '模型信息识别已关闭，可在设置中开启。'
+        : 'Model hints are disabled in Settings.'
+      : o.step != null
+        ? z
+          ? '显示输出文件中最近识别到的训练步。'
+          : 'Latest recognized step in the output file.'
+        : o.output === 'file'
+          ? z
+            ? '输出文件中尚未识别到完整训练步。'
+            : 'No complete training step recognized in the file.'
+          : o.output === 'pipe' || o.output === 'tty'
+            ? z
+              ? '输出指向终端或管道，未读取内容。'
+              : 'Terminal and pipe output are not read.'
+            : z
+              ? '未发现可读的训练输出文件。'
+              : 'No readable training output file.'
+  return (
+    <aside className="jt-detail">
+      <div className="jt-head">
+        <Terminal size={15} />
+        <b>{title(job)}</b>
+        <span>{device(job)}</span>
+      </div>
+      <div className="jt-source">
+        {p.framework === 'pytorch-autograd'
+          ? 'PyTorch · Autograd'
+          : framework(job) || (z ? '设备进程' : 'Device process')}
+        <span>PID {p.pid}</span>
+      </div>
+      <div className="jt-row">
+        <span>{z ? '进程显存' : 'Process memory'}</span>
+        <b>{fmt(p.memory, ' MiB')}</b>
+      </div>
+      {p.elapsed != null && (
+        <div className="jt-row">
+          <span>{z ? '已运行' : 'Elapsed'}</span>
+          <b>
+            {Math.floor(p.elapsed / 3600)}h {Math.floor(p.elapsed / 60) % 60}m {Math.floor(p.elapsed) % 60}s
+          </b>
+        </div>
+      )}
+      {o.step != null && (
+        <section className="jt-log">
+          <div className="jt-row">
+            <strong>
+              Step {o.step}
+              {o.total != null && ' / ' + o.total}
+            </strong>
+            <span>
+              {z ? '日志更新' : 'File update'} {stamp(o.logAt)}
+            </span>
+          </div>
+          {o.total != null && <progress value={o.step} max={o.total} />}
+          <Trend {...stats} field="loss" label="Loss" now={o.loss} unit="" color="var(--teal)" />
+          {o.lr != null && (
+            <div className="jt-row">
+              <span>{z ? '学习率' : 'Learning rate'}</span>
+              <b>{pretty(o.lr)}</b>
+            </div>
+          )}
+        </section>
+      )}
+      {params.length > 0 && (
+        <section>
+          <h4>
+            <Blocks size={13} />
+            {z ? '启动参数' : 'Launch flags'}
+          </h4>
+          <dl>
+            {params.map(([label, v]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{v}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
+      <section>
+        <h4>
+          <Activity size={14} />
+          {z ? '进程活动' : 'Process activity'} <small>60 s</small>
+        </h4>
+        {job.gpu.vendor === 'NVIDIA' && (
+          <>
+            <Trend
+              {...stats}
+              field="sm"
+              label={z ? 'SM 活动' : 'SM activity'}
+              now={o.sm}
+              color="var(--purple)"
+            />
+            <Trend
+              {...stats}
+              field="mem"
+              label={z ? '显存活动' : 'Memory activity'}
+              now={o.mem}
+              color="var(--blue)"
+            />
+          </>
+        )}
+        <Trend
+          {...stats}
+          field="cpu"
+          label={z ? 'CPU · 单核为 100%' : 'CPU · 100% per core'}
+          now={o.cpu}
+          color="var(--gold)"
+        />
+        <div className="jt-meta">
+          {o.smAt != null ? (
+            <div
+              title={
+                z
+                  ? 'pmon 查询完成时的远端时间。进程与整卡采样窗口不同。'
+                  : 'Remote pmon completion time. Device and process windows differ.'
+              }
+            >
+              <span>nvidia-smi pmon</span>
+              <time>{time(o.smAt)}</time>
+            </div>
+          ) : job.gpu.vendor === 'NVIDIA' ? (
+            z ? (
+              '暂无进程级 GPU 采样'
+            ) : (
+              'Process GPU metrics unavailable'
+            )
+          ) : (
+            'Linux /proc'
+          )}
+          {sample.remoteTs != null && (
+            <div>
+              <span>{z ? '整机采样' : 'Host sample'}</span>
+              <time>{time(sample.remoteTs)}</time>
+            </div>
+          )}
+          {o.smAt != null && <small>{z ? '两路采样的统计窗口不同。' : 'Sampling windows differ.'}</small>}
+        </div>
+      </section>
+      <section className="jt-evidence">
+        <h4>
+          <Info size={14} />
+          {z ? '识别范围' : 'Data sources'}
+        </h4>
+        <p>{message}</p>
+        {o.family && <p>{z ? '模型系列来自启动参数。' : 'Model family comes from launch flags.'}</p>}
+        <p>
+          {z
+            ? '逐层执行、前向与反向需要已有追踪事件。'
+            : 'Layer execution and training phases require trace events.'}
+        </p>
+      </section>
+    </aside>
+  )
+}
+
+export default function JobTwin({
+  gap,
+  sample,
+  history,
+  jobs,
+  job,
+  lang,
+  animate,
+  reduced,
+  hints,
+  choose,
+  board,
+  seek,
+  trace,
+}: Props) {
+  const theme = useTheme(),
+    z = lang === 'zh'
+  const select = (key: string) => {
+    const row = jobs.find((j) => j.key === key)
+    if (row) choose(row)
+  }
+  const scope = job?.observation
+  return (
+    <div className="jt-root">
+      <div className="jt-bar">
+        <button className="jt-board" onClick={board}>
+          <ArrowLeft size={14} />
+          {z ? '整机' : 'Host'}
+        </button>
+        <b>{z ? '任务孪生' : 'Job twin'}</b>
+        {jobs.length > 0 && (
+          <Select
+            label={z ? '选择设备进程' : 'Select device process'}
+            items={[
+              ...(!job ? [['', z ? '选择任务' : 'Choose job'] as const] : []),
+              ...jobs.map((j) => [j.key, title(j) + ' · ' + device(j) + ' · PID ' + j.process.pid] as const),
+            ]}
+            value={job?.key ?? ''}
+            onChange={select}
+          >
+            <ListFilter size={14} />
+          </Select>
+        )}
+        <button onClick={trace} className="jt-trace">
+          <Waypoints size={14} />
+          {z ? '算子追踪' : 'Trace'}
+        </button>
+      </div>
+      {job && scope ? (
+        <div className="jt-body" data-gap={gap || undefined}>
+          <div className="jt-visual">
+            <div className="jt-scene" aria-hidden={gap || undefined}>
+              <JobScene
+                key={job.key}
+                gpu={job.gpu}
+                job={scope}
+                lang={lang}
+                theme={theme}
+                animate={animate && !gap}
+                reduced={reduced}
+              />
+            </div>
+            <div className="jt-caption">
+              <Cpu size={14} />
+              <strong>{job.gpu.name}</strong>
+              <span>
+                {scope.layers != null
+                  ? z
+                    ? '层数来自启动参数 · 结构示意'
+                    : 'Layer count from flags · schematic'
+                  : z
+                    ? '进程活动映射 · 层数未知'
+                    : 'Process activity · layer count unknown'}
+              </span>
+            </div>
+          </div>
+          {gap ? (
+            <aside role="status" className="jt-missing jt-gap">
+              <Activity size={21} />
+              <b>{z ? '历史缺测' : 'History gap'}</b>
+              <span>
+                {z ? '画面暂停于' : 'View held at'} {time(sample.ts)}
+              </span>
+            </aside>
+          ) : (
+            <Details {...{ sample, history, job, z, seek, hints }} />
+          )}
+        </div>
+      ) : (
+        <div className="jt-missing">
+          <Cpu size={26} />
+          {z
+            ? '当前采样没有这个进程。可切换任务、查看整机或回到之前的时间。'
+            : 'Process absent at this sample. Choose a job, open the host or seek back.'}
+        </div>
+      )}
+    </div>
+  )
+}

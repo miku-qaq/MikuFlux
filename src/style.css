@@ -1927,3 +1927,17 @@ time,
   position: absolute;
   inset: 0;
 }
+.workload .job-shortcut {
+  color: var(--active-text);
+  font-size:12px;
+  gap:5px;
+}
+@container (max-width: 784px) {
+  .workload:has(.job-shortcut) .trace-shortcut {display:none}
+}
+@container (max-width: 664px) {
+  .workload:has(.job-shortcut) .workload-device {display:none}
+}
+@container (max-width: 505px) {
+  .workload:has(.job-shortcut) button:first-child {display:none}
+}

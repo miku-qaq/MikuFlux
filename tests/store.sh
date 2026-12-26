@@ -8,6 +8,6 @@ with tempfile.TemporaryDirectory(prefix='MikuFlux-store-') as tmp:
     binary = tmp + '/store-test'
     # WMO prevents Store.swift and store.swift object-name collisions on APFS.
     subprocess.check_call(['swiftc', '-swift-version', '5', '-whole-module-optimization',
-                           'native/Store.swift', 'tests/store.swift', '-o', binary])
+                           'native/Observation.swift', 'native/Store.swift', 'tests/store.swift', '-o', binary])
     raise SystemExit(subprocess.call([binary]))
 PY

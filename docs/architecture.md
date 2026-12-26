@@ -22,7 +22,7 @@
 
 桌面入口 [main.swift](../native/main.swift) 使用私有 URL scheme 从应用包读取构建后的资源，只允许主框架访问本地首页。前端不能传入任意命令。原生消息用结构化参数发送，接口见 [desktop.ts](../src/desktop.ts)。通用设置保存在 WebKit 本地存储中。默认关闭窗口会退出，打开后台选项后关窗隐藏。进程退出时关闭 SSH 会话并结束 SQLite 队列。
 
-桌面启动依次请求别名、配置与最近样本时间。Store 按仍有效的 SSH 别名和保留窗口查找最近样本，以该时间为历史查询终点。应用只自动回放连续片段，结束后停在最后一帧。切换页面、选择其他服务器或主动连接后，迟到的启动响应不能覆盖用户选择。浏览器开发版缺少原生桥接，使用独立模拟源。
+桌面启动依次请求别名、配置与最近样本时间。Store 按仍有效的 SSH 别名和保留窗口查找最近样本，以该时间为历史查询终点。应用自动回放最近片段，结束后停在最后一帧。任务模式只回放最后一个选中进程连续存在的区间，间隔超过两倍采样周期时截断。短暂缺测时仅保留视角并隐藏读数。切换页面、选择其他服务器或主动连接后，迟到的启动响应不能覆盖用户选择。浏览器开发版缺少原生桥接，使用独立模拟源。
 
 ## 外观
 
@@ -35,13 +35,24 @@
 
 - [Collector.swift](../native/Collector.swift) 管理连接、白名单、超时和错误分类。硬件采集与事件订阅共用 `SSHFailure`，首次收到有效响应后清空启动警告。认证失败时只传递固定消息和分类码，[connectionHelp.ts](../src/connectionHelp.ts) 提供中英文提示。[probe.py](../native/probe.py) 包含 DeviceProvider、NvidiaProvider、AscendProvider 和低频 SystemProvider。扩展新设备时先保存去标识化样例，写解析测试，给实际有数据的指标赋值，再更新 Swift 字段校验与 [types.ts](../src/types.ts)。能力由有效字段、设备类型、来源和探针说明体现，未提供动态能力注册 API。
 - [Store.swift](../native/Store.swift) 按主机和本地时间建复合主键，主机切换后不混合旧请求。读历史时以约 768 KiB 为批次返回，前端合并去重。保留上限以 SQLite 活跃数据页计算，每隔约 15 秒在写入时或设置变化时清理。WAL 和待回收的空闲页会让磁盘占用暂时超过上限。数据库不加密，依赖本机账户和文件权限。
-- [useSources.ts](../src/useSources.ts) 维护模拟与真实两份状态。模拟数据按时钟与场景生成，只有真实连接的有效样本进入 [alerts.ts](../src/alerts.ts)。告警记录限本次会话最近 300 条。改变采样间隔会重建相应连接，采样可能产生空档。连续性检查会排除时间倒退、采样间隔过长和设备标识变更。单卡消失只清除该卡的持续计时，设备清单有变动时不推断进程离开。
+- [useSources.ts](../src/useSources.ts) 维护模拟与真实两份状态。模拟数据按时钟与场景生成，只有真实连接的有效样本进入 [alerts.ts](../src/alerts.ts)。告警记录限本次会话最近 300 条。改变采样间隔或进程识别设置会重建硬件采集连接，采样可能产生空档。连续性检查会排除时间倒退、采样间隔过长和设备标识变更。单卡消失只清除该卡的持续计时，设备清单有变动时不推断进程离开。
 - 历史视窗内存随设备、进程数和时长增长。大范围查看时优先减小窗口。图表绘制前按时间桶保留极值，导出仍取原始样本。当前详细时间线选择最近 1 分钟至 24 小时，即使保留期更长，尚未提供任意日期查询。
+
+### 进程观测
+
+硬件采样中的 `processes[].observation` 是可选字段。它和训练事件订阅分开工作，无需训练代码接入记录器。远端读取边界见[采集与隐私](collection.md#任务孪生与隐私边界)，可识别的字段和示例见[观测格式](observation-format.md)。
+
+1. [Panels.tsx](../src/Panels.tsx) 中的 `jobHints` 默认开启。[useSources.ts](../src/useSources.ts) 把开关随 `connect` 发给桌面端。[Collector.swift](../native/Collector.swift) 为每个会话保存开关，关闭时在探针前写入固定的 `MF_JOB_HINTS = False`，跳过启动参数与输出文件检查。切换设置不清除已有历史，也不影响独立的事件订阅。
+2. [build.sh](../scripts/build.sh) 将纯解析函数 [observation.py](../native/observation.py) 与 [probe.py](../native/probe.py) 拼成单个脚本。其中的 `Observations` 仅处理设备工具返回的进程。`started` 取 Linux 进程启动时的时钟滴答数，用于区分复用的 PID。`scope` 标记本账号、其他账号或归属未知。进程 CPU 根据连续采样计算，跨卡只计一份。独立的 pmon 查询按卡号、PID、启动时刻、设备标识及 UID 核对，丢弃过时结果。
+3. 本账号的参数与日志检查在后台轮询，间隔至少 5 秒，每批最多 8 个进程。读取前后复核同一进程和 UID，按已打开的文件描述符校验并定位读取日志尾部。日志与参数检查、pmon 查询各自最多同时执行一个任务。整批参数与日志识别耗时达到 250 ms 时丢弃结果。缓存只对仍可见的同一进程生效，最长 15 秒。这个期限约束探针的读取结果，日志文件本身可能更旧。原始参数、日志行和文件路径不会进入观测字段。
+4. 在 `MF1` 帧中，序列化内容超过 1,000,000 字符时先去掉观测，仍超限再将进程表置为未知。`ProbeWire` 接收时及 [Store.swift](../native/Store.swift) 落盘前均调用 [JobObservation.clean](../native/Observation.swift) 校验固定类别、数值和时间。接收端只在本账号且开关开启时接纳模型与日志字段。SQLite 可保留筛选后的配置、步号、损失和活动读数，单独的实时可执行路径 `command` 在入库前清空。[desktop.ts](../src/desktop.ts) 的 `exportSamples` 在生成 JSON 或 CSV 前同时清空 `command` 并移除整个 `observation`。
 
 ## 界面和渲染
 
 - [main.tsx](../src/main.tsx) 负责界面路由、当前主机、选择、回放和窗口状态。[Sidebar.tsx](../src/Sidebar.tsx)、[SceneTools.tsx](../src/SceneTools.tsx)、[Panels.tsx](../src/Panels.tsx) 分担导航、相机控件、总览、告警和设置。
 - [model.ts](../src/model.ts) 维护按时间排序的样本、定位与单位换算。历史时刻取不晚于指针且在有效期内的最后一帧，超过 1.5 个采样间隔按缺失处理。暂停时左栏和菜单栏仍体现实时主机状态。主场景、检查器和主图使用同一个回放样本。`torchDevice` 用实测进程表里的 PyTorch 线程标记和设备映射决定初始选卡及负载摘要的聚焦入口。只有映射到唯一在场设备时才推荐该卡。
+- [jobs.ts](../src/views/jobs.ts) 用主机、PID、启动时刻和设备标识确定一条任务记录，排除重复映射，不将多个进程推断为同一分布式作业。单机自动视图优先选择有训练进度、模型配置或线程标记的进程，选定后按任务键跟随。该进程在回放时刻缺失时，[JobTwin.tsx](../src/views/JobTwin.tsx) 提示切换或回到之前的时间。最近 60 秒的趋势按采样时间定位，重复的 pmon 时间和相同步号的损失不重复绘点。
+- [JobScene.tsx](../src/twin/JobScene.tsx) 分开展示下方整卡负载和上方进程活动。[jobLayers.ts](../src/twin/jobLayers.ts) 根据显式层数最多绘制 16 张示意薄片，层数未知时只保留活动面板。上方阵列由该进程的 NVIDIA SM 活动驱动，零值或缺测时静止。没有逐层执行区间时不标记活跃层。
 - [Timeline.tsx](../src/Timeline.tsx) 和 [waveform.ts](../src/waveform.ts) 处理指针、播放速度、导出和折线。不同设备或不同计数器不跨边界连线。[Inspector.tsx](../src/Inspector.tsx) 根据集群、主机、设备、链路呈现数据。[pulse.ts](../src/views/pulse.ts) 以该帧为终点读取 60 秒同卡采样，[LoadPulse.tsx](../src/views/LoadPulse.tsx) 通过 `onSeek` 把采样或峰值的原始毫秒时间戳送回主时间线。
 - [twin/](../src/twin/) 内的 engine 管理 WebGL 生命周期，model 组织设备、链路与拾取。[peers.ts](../src/twin/peers.ts) 读取实测样本中选中卡的有效设备对，[PeerTopology.tsx](../src/twin/PeerTopology.tsx) 按 PHB 等逻辑关系分组。只有 NVLink 端点及其方向速率已知时才能绘制对应方向的跨卡活动。修改着色器时检查低亮、缺测、满载、聚焦和后台恢复，运行资源回归测试。
 - [views/](../src/views/) 包含按需加载的监控、进程和离线追踪。离线事件不进入 SSH 状态和采样数据库。添加 Trace 格式时将原始事件转换为已有 Span 结构，保留时间基准、设备、rank、stream 和原始名称，详见[分析说明](analysis.md)。

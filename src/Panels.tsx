@@ -25,6 +25,7 @@ export const startSettings = {
   appearance: 'system' as Appearance,
   interval: 1,
   background: false,
+  jobHints: true,
   hours: 24,
   mb: 512,
   quality: 'balanced' as RenderSettings['quality'],
@@ -142,6 +143,15 @@ export function Preferences({
             <Toggle label={z ? a : b} value={cfg[k]} onChange={(v) => change({ [k]: v })} />
           </Field>
         ))}
+        {!demo && (
+          <Field label={z ? '识别本账号的模型参数与训练日志' : 'Read my model flags and training logs'}>
+            <Toggle
+              label={z ? '识别训练信息' : 'Read training hints'}
+              value={cfg.jobHints}
+              onChange={(v) => change({ jobHints: v })}
+            />
+          </Field>
+        )}
         {demo && (
           <Field label={z ? 'atlas-01 演示卡数' : 'atlas-01 demo GPUs'}>
             <Select

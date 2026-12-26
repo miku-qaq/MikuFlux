@@ -10,6 +10,7 @@ interface Options {
   count: number
   scenario: Scenario
   interval: number
+  jobHints: boolean
   lang: Lang
   host: string
   archiveEnd?: number
@@ -50,7 +51,11 @@ export function useSources(options: Options) {
     watchers.current.delete(name)
     if (on) connected.current.add(name)
     else connected.current.delete(name)
-    send(on ? 'connect' : 'disconnect', { host: name, interval })
+    send(on ? 'connect' : 'disconnect', {
+      host: name,
+      interval,
+      ...(on ? { jobHints: options.jobHints } : {}),
+    })
     setFleet((old) => ({
       ...old,
       [name]: {
@@ -84,7 +89,7 @@ export function useSources(options: Options) {
   }, [demo, scenario, count, interval])
   useEffect(() => {
     if (!demo) for (const name of connected.current) connect(name)
-  }, [interval])
+  }, [interval, options.jobHints])
   useEffect(() => {
     let active = true
     function update(name: string, fn: (h: Session) => Partial<Session>) {

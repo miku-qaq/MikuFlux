@@ -1,4 +1,4 @@
-import { Activity, Workflow, Focus } from 'lucide-react'
+import { Layers3, Activity, Workflow, Focus } from 'lucide-react'
 import { fmt, summary, torchDevice } from './model'
 import type { Lang, Sample } from './types'
 
@@ -8,11 +8,13 @@ export default function Workload({
   inspect,
   trace,
   focus,
+  showJob,
 }: {
   sample: Sample
   lang: Lang
   inspect: () => void
   trace: () => void
+  showJob?: () => void
   focus: (index: number) => void
 }) {
   const z = lang === 'zh'
@@ -54,6 +56,16 @@ export default function Workload({
         >
           <Focus size={13} />
           {card.vendor === 'NVIDIA' ? 'GPU' : 'NPU'} {card.index} <strong>{fmt(card.util, '%')}</strong>
+        </button>
+      )}
+      {showJob && (
+        <button
+          className="job-shortcut"
+          onClick={showJob}
+          title={z ? '按进程查看活动和模型信息' : 'Inspect task activity and model information'}
+        >
+          <Layers3 size={14} />
+          {z ? '任务孪生' : 'Job twin'}
         </button>
       )}
       <button

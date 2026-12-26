@@ -5,10 +5,12 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import stat
 import sys
+import threading
 from types import SimpleNamespace as Record
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'native'))
 import probe
@@ -520,8 +522,251 @@ class FrameworkTests(unittest.TestCase):
              patch.object(probe.sys, "stdout", stdout):
             probe.main()
         frame = json.loads(stdout.getvalue()[4:])
-        self.assertEqual(frame["processes"][0], dict(pid=42, gpu=0, name="python3", framework="pytorch-autograd"))
+        self.assertEqual(frame["processes"][0], dict(pid=42, gpu=0, name="python3", framework="pytorch-autograd",
+                                                   observation={"started": 100, "scope": "unknown"}))
         self.assertNotIn("pt_autograd_4", stdout.getvalue())
+
+
+class ObservationTests(unittest.TestCase):
+    GPU = dict(probe.device(0, "fixture", "NVIDIA"), uuid="GPU-one")
+    HEADER = "# gpu pid type sm mem enc dec jpg ofa command\n# Idx # C/G % % % % % % name\n"
+    ARGS = b"python\0pretrain_gpt.py\0--num-layers\0" + b"32\0--token\0private-argument\0"
+
+    def setUp(self):
+        self.uid = os.getuid()
+        self.obs = probe.Observations(False)
+        self.obs.hz = 100
+
+    def row(self, at=10, ticks=200, started=111, gpu=0, owner=False):
+        row = probe.ProcessRecord(pid=42, gpu=gpu)
+        row.started, row.ticks, row.at = started, ticks, at
+        row.uid = self.uid if owner else self.uid + 1
+        return row
+
+    def test_cpu_time_per_pid_and_no_private_reads_for_others(self):
+        proc = "42 (name ) test) S " + "0 " * 10 + "150 50 " + "0 " * 6 + "111 0"
+        self.assertEqual(probe.process_ticks(42, proc), (111, 200))
+        self.assertEqual(probe.process_ticks(41, proc), (None, None))
+        with patch.object(probe, "ObservationTask") as worker:
+            first = self.row()
+            self.obs.annotate([first], [self.GPU])
+            self.assertEqual(first["observation"], {"started": 111, "scope": "other"})
+            rows = [self.row(12, 500), self.row(12, 500, gpu=1)]
+            self.obs.annotate(rows, [self.GPU])
+            self.assertEqual([r["observation"]["cpu"] for r in rows], [150, 150])
+            for at, ticks, started, expected in [(13,500,111,0), (14,100,111,None),
+                                                 (15,200,112,None), (45,300,112,None)]:
+                row = self.row(at, ticks, started)
+                self.obs.annotate([row], [self.GPU])
+                self.assertEqual(row["observation"].get("cpu"), expected)
+            self.obs.annotate(None, [self.GPU])
+            row = self.row(46, 400, 112)
+            self.obs.annotate([row], [self.GPU])
+            self.assertNotIn("cpu", row["observation"])
+            unknown = self.row(started=None)
+            self.obs.annotate([unknown], [self.GPU])
+            self.assertNotIn("observation", unknown)
+            worker.assert_not_called()
+
+    def test_pmon_header_missing_values_duplicates_and_pid_scope(self):
+        body = ("0 42 C 73 0 - - - - private-command\n"
+                "1 42 C+G - 100 0 0 - - name\n"
+                "0 43 G 20 31 - - - - graphics\n"
+                "0 44 C 101 - - - - - name\n"
+                "0 45 C 10 11 - - - - one\n0 45 C 20 21 - - - - two\n"
+                "0 - - - - - - - - -\n")
+        self.assertEqual(probe.parse_pmon(self.HEADER + body), {(0,42): {"sm":73, "mem":0}, (1,42): {"mem":100}})
+        self.assertEqual(probe.parse_pmon("# pid gpu type mem sm command\n42 1 C 1 20 ignored"),
+                         {(1,42): {"sm":20, "mem":1}})
+        self.assertIsNone(probe.parse_pmon(body))
+        self.assertIsNone(probe.parse_pmon("# gpu pid type enc dec command\n" + body))
+        self.assertEqual(probe.parse_pmon(self.HEADER + "0 42 C - - - - - - name"), {})
+
+    def test_pmon_command_bounded_and_stoppable(self):
+        child = Mock()
+        child.stdout.fileno.return_value = 7
+        child.wait.return_value = child.poll.return_value = 0
+        stopping = threading.Event()
+        with patch.object(probe.subprocess, "Popen", return_value=child) as popen, \
+             patch.object(probe.select, "select", return_value=([7],[],[])), \
+             patch.object(probe.os, "read", side_effect=[(self.HEADER + "0 42 C 0 1 other").encode(), b""]):
+            self.assertEqual(probe.pmon_read(stopping, 0), {(0,42): {"sm":0, "mem":1}})
+            popen.assert_called_once_with(["nvidia-smi", "pmon", "-s", "u", "-c", "1"],
+                                          stdin=probe.subprocess.DEVNULL, stdout=probe.subprocess.PIPE,
+                                          stderr=probe.subprocess.DEVNULL)
+            child.poll.return_value = None
+            with patch.object(probe.os,"read",return_value=b"x"*8192) as read:
+                self.assertIsNone(probe.pmon_read(stopping, 0))
+                self.assertLessEqual(read.call_count, 9)
+                child.kill.assert_called_once()
+            stopping.set()
+            self.assertIsNone(probe.pmon_read(stopping, 8))
+            self.assertEqual(popen.call_count, 2)
+
+    def test_pmon_matches_pid_start_gpu_and_time(self):
+        def measure(row, gpu, age=1):
+            self.obs.pmon = Record(keys={(0,42,111,"GPU-one",self.uid+1)}, at=1234000, done=10-age,
+                                     thread=Record(is_alive=lambda: False), result={(0,42): {"sm":48, "mem":0}})
+            with patch.object(probe.time, "monotonic", return_value=10):
+                self.obs.annotate([row], [gpu])
+            return row["observation"]
+
+        self.assertEqual(measure(self.row(), self.GPU),
+                         dict(started=111,scope="other",sm=48,mem=0,smAt=1234000))
+        for bad in (measure(self.row(started=222),self.GPU),
+                    measure(self.row(),dict(self.GPU,uuid="GPU-new")),
+                    measure(self.row(),dict(self.GPU,mig="Enabled")),measure(self.row(),self.GPU,6)):
+            self.assertNotIn("smAt", bad)
+            self.assertNotIn("sm", bad)
+        self.obs = probe.Observations(True, 10)
+        with patch.object(probe, "ObservationTask") as task, patch.object(probe.time,"monotonic",return_value=21):
+            self.obs.annotate([self.row()], [self.GPU], start=20)
+            self.assertEqual(task.call_args[0][-1],7)
+
+    def test_opt_out_never_reads_args_or_descriptors_and_closes_cache(self):
+        row = self.row(owner=True)
+        self.obs.cache[(42,111)] = probe.time.monotonic(), {"step":5}
+        with patch.object(probe, "MF_JOB_HINTS", False, create=True), \
+             patch.object(probe.os, "open") as opened, patch.object(probe, "ObservationTask") as worker:
+            self.obs.annotate([row], [self.GPU])
+            self.assertEqual(probe.owner_observation(42,111), {})
+            self.assertEqual(row["observation"], dict(started=111,scope="owner"))
+            self.assertEqual(self.obs.cache, {})
+            opened.assert_not_called()
+            worker.assert_not_called()
+
+    def test_disappearing_pid_invalidates_inflight_pmon_and_hints(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.obs = probe.Observations(True)
+        self.addCleanup(self.obs.close)
+        def monitor(*unused):
+            gate.wait(2)
+            return {(0, 42): {"sm": 30}}
+
+        def inspect(*unused):
+            gate.wait(2)
+            return {"layers": 12}
+
+        with patch.object(probe, "pmon_read", side_effect=monitor), \
+             patch.object(probe, "owner_observation", side_effect=inspect):
+            row = self.row(owner=True)
+            self.obs.annotate([row], [self.GPU])
+            pending = [self.obs.pmon, self.obs.hints]
+            self.assertTrue(all(job.thread.is_alive() for job in pending))
+            self.obs.annotate([], [self.GPU])
+            gate.set()
+            for job in pending:
+                job.thread.join(1)
+                self.assertFalse(job.thread.is_alive())
+            self.obs.smi = False
+            self.obs.annotate([row], [self.GPU])
+            self.assertEqual(row["observation"], dict(started=111, scope="owner"))
+
+    def test_worker_failure_and_owner_batch_deadline_do_not_block_sampling(self):
+        self.obs = probe.Observations(True)
+        with patch.object(probe, "ObservationTask", side_effect=RuntimeError("unavailable")) as worker:
+            row = self.row(owner=True)
+            self.obs.annotate([row], [self.GPU])
+            self.obs.annotate([row], [self.GPU])
+            self.assertEqual(worker.call_count, 2)
+            self.assertEqual(row["observation"], dict(started=111, scope="owner"))
+        with patch.object(probe.time, "monotonic", side_effect=[1, 1.01, 1.3, 1.31]), \
+             patch.object(probe, "owner_observation", return_value={"step": 2}) as inspect:
+            self.assertEqual(self.obs.owner_batch([(42, 111), (43, 100)]), {})
+            inspect.assert_called_once_with(42, 111)
+
+    def test_one_owner_scan_per_pid_and_cache_expiry(self):
+        rows = [self.row(owner=True), self.row(owner=True, gpu=1)]
+        with patch.object(probe, "owner_observation", return_value={"layers": 8}) as inspect:
+            self.obs.annotate(rows, [self.GPU])
+            self.obs.hints.thread.join(1)
+            self.obs.annotate(rows, [self.GPU])
+            inspect.assert_called_once_with(42, 111)
+            self.assertEqual([r["observation"]["layers"] for r in rows], [8, 8])
+            self.obs.next_hint = float("inf")
+            now = probe.time.monotonic()
+            with patch.object(probe.time, "monotonic", return_value=now + 16):
+                self.obs.annotate(rows, [self.GPU])
+            self.assertFalse(any("layers" in r["observation"] for r in rows))
+
+    def test_uid_and_pid_verified_before_private_data(self):
+        other = self.uid + 1
+        for folder_owner, uids, start in [(other,[self.uid]*4,111),(self.uid,[self.uid]*3+[other],111),
+                                          (self.uid,[self.uid]*4,222),(self.uid,[],111)]:
+            def entry(folder, key, limit):
+                self.assertIn(key, ("status","stat"))
+                if key == "status":
+                    return ("Uid:\t" + "\t".join(map(str,uids)) + "\n").encode()
+                return ("42 (task) S " + "0 "*18 + str(start)).encode()
+            with patch.object(probe.os,"open",return_value=9), patch.object(probe.os,"close"), \
+                 patch.object(probe.os,"fstat",return_value=Record(st_uid=folder_owner)), \
+                 patch.object(probe,"_proc_bytes",side_effect=entry), patch.object(probe,"_output") as output:
+                self.assertEqual(probe.owner_observation(42,111), {})
+                output.assert_not_called()
+
+    def test_bounded_cmdline_and_newest_output_without_paths(self):
+        with patch.object(probe.os,"open",return_value=9), patch.object(probe.os,"close"), \
+             patch.object(probe,"_same_owner",return_value=True) as verify, \
+             patch.object(probe,"_proc_bytes",return_value=self.ARGS) as data, \
+             patch.object(probe,"_output",side_effect=[("file",dict(step=10,logAt=120)),
+                                                       ("file",dict(step=11,logAt=180,loss=1.2))]) as output:
+            result = probe.owner_observation(42,111)
+            self.assertEqual(result,dict(launcher="Megatron",family="GPT",layers=32,
+                                         output="file",step=11,logAt=180,loss=1.2))
+            data.assert_called_once_with(9,"cmdline",16384)
+            self.assertEqual(output.call_args_list, [call(9,1,self.uid),call(9,2,self.uid)])
+            verify.side_effect = [True,True,True,False]
+            output.side_effect = [("pipe",{}),("tty",{})]
+            self.assertEqual(probe.owner_observation(42,111), {})
+        with patch.object(probe.os,"open",return_value=9), patch.object(probe.os,"close"), \
+             patch.object(probe.os,"read",side_effect=[b"x"*16384,b"\0"]):
+            self.assertEqual(probe._proc_bytes(9, "cmdline", 16384), b"")
+
+    def meta(self, mode=stat.S_IFREG | 0o600, uid=None, links=1, size=20):
+        return Record(st_dev=1,st_ino=2,st_mode=mode,st_uid=self.uid if uid is None else uid,
+                      st_nlink=links,st_size=size,st_mtime_ns=1750000000123456789)
+
+    def test_special_foreign_and_untrusted_descriptors_are_not_opened(self):
+        for meta, target, kind in [
+            (self.meta(stat.S_IFIFO),"pipe:[42]","pipe"),
+            (self.meta(stat.S_IFCHR),"/dev/pts/3","tty"),
+            (self.meta(stat.S_IFCHR),"/dev/null","unavailable"),
+            (self.meta(stat.S_IFSOCK),"socket:[42]","unavailable"),
+            (self.meta(uid=self.uid+1),"/tmp/job.log","unavailable"),
+            (self.meta(links=2),"/tmp/job.log","unavailable"),
+            (self.meta(stat.S_IFREG | 0o666),"/tmp/job.log","unavailable"),
+            (self.meta(),"/private/.ssh/job.log","unavailable"),
+            (self.meta(),"/tmp/credentials.log","unavailable"),
+            (self.meta(),"/proc/42/job.log","unavailable"),
+            (self.meta(),"/tmp/config.json","unavailable"),
+        ]:
+            with patch.object(probe.os,"O_PATH",1 << 28,create=True), \
+                 patch.object(probe.os,"stat",return_value=meta), \
+                 patch.object(probe.os,"readlink",return_value=target), patch.object(probe.os,"open") as opened:
+                self.assertEqual(probe._output(9,1,self.uid), (kind,{}))
+                opened.assert_not_called()
+
+    def test_pinned_regular_log_tail_and_descriptor_swap(self):
+        tail = b"x"*33000 + b"\nstep 3/40 | loss: 1.3 | lr: 2e-5\nstep 4"
+        meta = self.meta(size=len(tail))
+        with patch.object(probe.os,"O_PATH",1 << 28,create=True), patch.object(probe.os,"close"), \
+             patch.object(probe.os,"stat",return_value=meta), patch.object(probe.os,"fstat",return_value=meta) as fstat, \
+             patch.object(probe.os,"readlink",return_value="/tmp/train.log"), \
+             patch.object(probe,"_proc_bytes",return_value=b"flags:\t0102001\n") as flags, \
+             patch.object(probe.os,"open",side_effect=[31,32,33]) as opened, \
+             patch.object(probe.os,"pread",return_value=tail[-32768:]) as pread:
+            kind, info = probe._output(9,2,self.uid)
+            self.assertEqual((kind,info), ("file",dict(step=3,total=40,loss=1.3,lr=2e-5,logAt=1750000000123)))
+            pread.assert_called_once_with(32,32768,len(tail)-32768)
+            self.assertEqual(opened.call_args_list[0],call("fd/2",1 << 28,dir_fd=9))
+            self.assertEqual(opened.call_args_list[1][0][0],"/proc/self/fd/31")
+            fstat.return_value = self.meta(stat.S_IFIFO)
+            self.assertEqual(probe._output(9,2,self.uid),("unavailable",{}))
+            flags.return_value = b"flags:\t0100000\n"
+            self.assertEqual(probe._output(9,2,self.uid),("unavailable",{}))
+            self.assertEqual(opened.call_count,3)
+            self.assertEqual(pread.call_count,1)
 
 
 class SystemTests(unittest.TestCase):

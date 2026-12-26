@@ -35,6 +35,7 @@ type Props = {
   select: (id: number | null, focus: boolean) => void
   inspect: () => void
   showTrace: () => void
+  showJob?: () => void
   hint: boolean
   help: (v: boolean) => void
 }
@@ -60,6 +61,7 @@ export default function SceneTools({
   setScenario,
   inspect,
   showTrace,
+  showJob,
   reduced,
 }: Props) {
   const z = lang === 'zh'
@@ -88,6 +90,7 @@ export default function SceneTools({
             lang={lang}
             inspect={inspect}
             trace={showTrace}
+            showJob={showJob}
             focus={(idx) => select(idx, true)}
           />
         ) : (

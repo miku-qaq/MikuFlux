@@ -48,7 +48,7 @@ export function send(type: string, payload: Record<string, unknown> = {}) {
 export function exportSamples(rows: Sample[], format: 'csv' | 'json') {
   const safe = rows.map((s) => ({
     ...s,
-    processes: s.processes?.map((p) => ({ ...p, command: null })) ?? null,
+    processes: s.processes?.map((p) => ({ ...p, command: null, observation: undefined })) ?? null,
   }))
   const text = format === 'csv' ? csv(safe) : JSON.stringify(safe)
   if (native) send('save', { format, text, demo: rows[0]?.demo === true })

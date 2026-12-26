@@ -22,7 +22,8 @@ if [[ "$name" == "MikuFluxQA" ]]; then
   plutil -replace CFBundleIdentifier -string app.mikuflux.qa "$bundle/Info.plist"
 fi
 cp -R dist "$bundle/Resources/ui"
-cp native/probe.py native/trace_stream.py scripts/mikuflux_events.py docs/THIRD_PARTY.md build/{AppIcon.icns,Menu.png} "$bundle/Resources/"
+{ cat native/observation.py; printf '\n'; cat native/probe.py; } > "$bundle/Resources/probe.py"
+cp native/trace_stream.py scripts/mikuflux_events.py docs/THIRD_PARTY.md build/{AppIcon.icns,Menu.png} "$bundle/Resources/"
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" native/*.swift ${extra[@]+"${extra[@]}"} -o "$bundle/MacOS/MikuFlux"
 codesign --force --sign - "$stage/MikuFlux.app"
 codesign --verify --strict "$stage/MikuFlux.app"

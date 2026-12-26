@@ -200,7 +200,7 @@ enum ProbeWire {
         return result
     }
 
-    static func sample(_ line: Data, host: String, interval: Int, now: Int) -> Object? {
+    static func sample(_ line: Data, host: String, interval: Int, now: Int, hints: Bool = true) -> Object? {
         guard line.count <= lineLimit, line.starts(with: prefix),
               let raw = try? JSONSerialization.jsonObject(with: line.dropFirst(prefix.count)) as? Object,
               let stamp = integer(raw["ts"]), let source = string(raw["source"]),
@@ -238,6 +238,7 @@ enum ProbeWire {
                 if let hint = record["framework"] as? String, hint == "pytorch" || hint == "pytorch-autograd" {
                     process["framework"] = hint
                 }
+                process["observation"] = JobObservation.clean(record["observation"], remote: stamp, hints: hints, elapsed: (process["elapsed"] as? NSNumber)?.doubleValue)
                 accepted.append(process)
             }
             // Incomplete data must never masquerade as "no processes".
@@ -281,7 +282,7 @@ struct ProbeClock {
 final class Collector {
     typealias Object = [String: Any]
     private final class Session {
-        let host: String, interval: Int
+        let host: String, interval: Int, hints: Bool
         var attempt = 0
         var process: Process?
         var stdin: FileHandle?
@@ -294,7 +295,11 @@ final class Collector {
         var validFrames = 0
         var online = false
         var deadline = DispatchTime.now()
-        init(_ host: String, _ interval: Int) { self.host = host; self.interval = interval }
+        init(_ host: String, _ interval: Int, _ hints: Bool) {
+            self.host = host
+            self.interval = interval
+            self.hints = hints
+        }
         func close() {
             for reader in readers { reader.cancel() }
             readers.removeAll()
@@ -344,7 +349,7 @@ final class Collector {
 
     func aliases() -> [String] { SSHConfig.aliases(config: config) }
 
-    func connect(_ host: String, interval: Int) {
+    func connect(_ host: String, interval: Int, hints: Bool = true) {
         queue.async { [weak self] in
             guard let self = self else { return }
             self.sessions.removeValue(forKey: host)?.close()
@@ -352,7 +357,7 @@ final class Collector {
                 self.status(host, "error", "Select a concrete Host alias in ~/.ssh/config and a valid interval.")
                 return
             }
-            let session = Session(host, interval)
+            let session = Session(host, interval, hints)
             self.sessions[host] = session
             self.start(session)
         }
@@ -428,9 +433,11 @@ final class Collector {
         guard aliases().contains(host) else {
             return fail(session, "Select a concrete Host alias in ~/.ssh/config.", retry: false)
         }
-        guard let script = try? Data(contentsOf: probe), !script.isEmpty else {
+        guard let body = try? Data(contentsOf: probe), !body.isEmpty else {
             return fail(session, "Missing bundled probe.py. Rebuild MikuFlux.", retry: false)
         }
+        // The only change to the fixed probe is this local on/off setting.
+        let script = session.hints ? body : Data("MF_JOB_HINTS = False\n".utf8) + body
         let proc = Process(), stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         proc.executableURL = ssh
         proc.arguments = Self.arguments(host, session.interval, script.count)
@@ -512,7 +519,7 @@ final class Collector {
             let line = Data(session.stdout[..<end])
             session.stdout.removeSubrange(...end)
             let now = Int(Date().timeIntervalSince1970 * 1000)
-            if let frame = ProbeWire.sample(line, host: session.host, interval: session.interval, now: now),
+            if let frame = ProbeWire.sample(line, host: session.host, interval: session.interval, now: now, hints: session.hints),
                let remote = frame["remoteTs"] as? Int,
                session.clock.accepts(remote: remote, now: now, interval: session.interval) {
                 session.deadline = .now() + .seconds(max(8, session.interval * 2 + 4))

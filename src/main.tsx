@@ -19,7 +19,7 @@ import {
 } from 'lucide-react'
 import { native, send } from './desktop'
 import { servers, type Scenario } from './demo'
-import { avg, fmt, lookup, online, stamp, summary, torchDevice } from './model'
+import { avg, fmt, lookup, nearestBefore, online, stamp, summary, torchDevice } from './model'
 import { connectionHelp } from './connectionHelp'
 import { useSources } from './useSources'
 import { canConnect, connectionLabel, Guard, Icon, Select, statusText } from './ui'
@@ -35,6 +35,8 @@ const Processes = lazy(() => import('./views/Processes'))
 const Trace = lazy(() => import('./views/TraceWorkspace'))
 const params = new URLSearchParams(location.search)
 import Sidebar, { nav, type Page } from './Sidebar'
+import { jobsAt, previewStart, priority, type Job } from './views/jobs'
+const JobTwin = lazy(() => import('./views/JobTwin'))
 import SceneTools from './SceneTools'
 const empty: Sample[] = []
 function App() {
@@ -53,6 +55,9 @@ function App() {
   const opening = useRef(native)
   const autoSelect = useRef<string | null>(null)
   const replayLatest = useRef(false)
+  // Auto-open an identified workload once. User selections are pinned to a
+  // specific PID lifetime and device, even when another PID becomes busier.
+  const [jobMode, setJobMode] = useState<string>('auto')
   const [selected, setSelected] = useState<number | null>(0)
   const [focused, setFocused] = useState(false)
   const [link, setLink] = useState<Link>()
@@ -106,6 +111,7 @@ function App() {
       setAt(ts)
       setPage('twin')
     },
+    jobHints: cfg.jobHints,
     rules: cfg.rules,
     settings: () => prefs(true),
     warn,
@@ -119,6 +125,29 @@ function App() {
     autoSelect.current = null
     setSelected(torchDevice(sample)?.index ?? sample.gpus[0].index)
   }, [sample, demo])
+  // Keep the camera on the same task during a short playback gap. The previous
+  // geometry may be parked; it never becomes a valid sample for other views.
+  const prior =
+    !sample && at != null && jobMode !== 'auto' && jobMode !== 'board'
+      ? rows[nearestBefore(rows, at)]
+      : undefined
+  const jobFrame =
+    sample ?? (prior && at != null && at - prior.ts <= prior.interval * 2000 ? prior : undefined)
+  const jobs = jobsAt(jobFrame)
+  const automatic = jobs.find((j) => priority(j) > 0)
+  const job = jobMode === 'auto' ? automatic : jobs.find((j) => j.key === jobMode)
+  const inJob =
+    !demo && !cluster && jobFrame && page === 'twin' && jobMode !== 'board' && (jobMode !== 'auto' || !!job)
+  function showJob(next: Job) {
+    autoSelect.current = null
+    setSelected(next.gpu.index)
+    setLink(undefined)
+    setFocused(false)
+    setJobMode(next.key)
+  }
+  useLayoutEffect(() => {
+    if (inJob && jobMode === 'auto' && automatic) showJob(automatic)
+  }, [inJob, jobMode, automatic?.key])
   const currentLink = link && sample?.links.find((l) => l.from === link.from && l.to === link.to)
   const active = hosts.filter(online)
   const devices = active.flatMap((h) => h.sample!.gpus)
@@ -137,7 +166,10 @@ function App() {
     opening.current = false
     replayLatest.current = false
     if (host === name) {
-      if (on && !focused) autoSelect.current = host
+      if (on && !focused) {
+        autoSelect.current = host
+        setJobMode('auto')
+      }
       setArchiveEnd(undefined)
       seek(null)
     }
@@ -162,6 +194,7 @@ function App() {
     }
   }
   function select(id: number | null, focus = false) {
+    setJobMode('board')
     autoSelect.current = null
     setSelected(id)
     setLink(undefined)
@@ -180,6 +213,7 @@ function App() {
     setName(n)
     const frame = hosts.find((h) => h.name === n)?.sample
     select(n ? (torchDevice(frame)?.index ?? frame?.gpus[0]?.index ?? 0) : null)
+    setJobMode('auto')
     if (!demo && n && !frame) autoSelect.current = n
     seek(null)
     angle('reset')
@@ -230,16 +264,9 @@ function App() {
   useEffect(() => {
     if (!replayLatest.current || !archiveEnd || rows.at(-1)?.ts !== archiveEnd) return
     replayLatest.current = false
-    // Preview the last continuous minute once, never starting inside a gap.
-    let i = rows.length - 1
-    while (
-      i > 0 &&
-      archiveEnd - rows[i - 1].ts <= 60000 &&
-      rows[i].ts - rows[i - 1].ts <= rows[i - 1].interval * 1500
-    )
-      i--
-    if (rows[i].ts < archiveEnd) {
-      setAt(rows[i].ts)
+    const start = previewStart(rows)
+    if (start != null && start < archiveEnd) {
+      setAt(start)
       setPlaying(true)
     }
   }, [archiveEnd, rows])
@@ -352,7 +379,11 @@ function App() {
     available: !!host?.sample,
     selected,
     select: (i: number) => {
-      if (selected !== i) select(i, focused)
+      // Scrubbing this lane must not bind the pinned task to a recycled PID.
+      if (selected === i) return
+      const other = inJob && jobs.find((j) => j.gpu.index === i)
+      if (other) showJob(other)
+      else select(i, focused)
     },
     lang,
     at,
@@ -593,7 +624,7 @@ function App() {
               </button>
             )}
             <Icon icon={Maximize2} label={z ? '全屏' : 'Full screen'} onClick={fullscreen} />
-            {isTwin && !right && (
+            {isTwin && !right && !inJob && (
               <Icon
                 icon={PanelRightOpen}
                 label={z ? '打开检查器' : 'Open inspector'}
@@ -640,7 +671,23 @@ function App() {
                     {isTwin ? (
                       <>
                         <div className={'stage ' + (focused ? 'focused' : '')}>
-                          {canView ? (
+                          {inJob && jobFrame ? (
+                            <JobTwin
+                              sample={jobFrame}
+                              gap={!sample}
+                              history={view.history}
+                              jobs={jobs}
+                              job={job}
+                              lang={lang}
+                              hints={cfg.jobHints}
+                              animate={visible && cfg.animate && (live || playing)}
+                              reduced={cfg.reduced}
+                              choose={showJob}
+                              board={() => setJobMode('board')}
+                              trace={() => navigate('trace')}
+                              seek={seek}
+                            />
+                          ) : canView ? (
                             <Twin
                               theme={theme}
                               {...{
@@ -668,35 +715,45 @@ function App() {
                           ) : (
                             noData
                           )}
-                          <SceneTools
-                            {...{
-                              lang,
-                              scenario,
-                              demo,
-                              sample,
-                              projection,
-                              orbit,
-                              ortho,
-                              setOrbit,
-                              setOrtho,
-                              focused,
-                              selected,
-                              cluster,
-                              angle,
-                              select,
-                              canView,
-                              fps,
-                              hint,
-                              help,
-                            }}
-                            inspect={() => navigate('process')}
-                            showTrace={() => navigate('trace')}
-                            reduced={cfg.reduced}
-                            setScenario={(value) => {
-                              setScenario(value)
-                              seek(null)
-                            }}
-                          />
+                          {!inJob && (
+                            <SceneTools
+                              showJob={
+                                jobs.length
+                                  ? () =>
+                                      showJob(
+                                        jobs.find((j) => j.gpu.index === selected) ?? automatic ?? jobs[0],
+                                      )
+                                  : undefined
+                              }
+                              {...{
+                                lang,
+                                scenario,
+                                demo,
+                                sample,
+                                projection,
+                                orbit,
+                                ortho,
+                                setOrbit,
+                                setOrtho,
+                                focused,
+                                selected,
+                                cluster,
+                                angle,
+                                select,
+                                canView,
+                                fps,
+                                hint,
+                                help,
+                              }}
+                              inspect={() => navigate('process')}
+                              showTrace={() => navigate('trace')}
+                              reduced={cfg.reduced}
+                              setScenario={(value) => {
+                                setScenario(value)
+                                seek(null)
+                              }}
+                            />
+                          )}
                         </div>
                         {!cluster && (
                           <div
@@ -748,7 +805,7 @@ function App() {
                 </Guard>
               )}
             </div>
-            {isTwin && right && (
+            {isTwin && right && !inJob && (
               <Inspector
                 onSeek={seek}
                 {...{

@@ -1,0 +1,354 @@
+.jt-root {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  background: var(--bg);
+  color: var(--text);
+}
+.jt-bar,
+.jt-bar button,
+.jt-head,
+.jt-source,
+.jt-row,
+.jt-caption,
+.jt-detail h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.jt-bar {
+  min-height: 50px;
+  padding: 0 18px;
+  gap: 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.jt-bar button {
+  padding: 6px 8px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.jt-bar button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.jt-bar .pick {
+  max-width: 52%;
+  min-width: 0;
+  color: var(--active-text);
+}
+.jt-bar .pick span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.jt-bar b {
+  font-weight: 570;
+  white-space: nowrap;
+}
+.jt-trace {
+  margin-left: auto;
+}
+.jt-trace svg {
+  color: var(--purple);
+}
+.jt-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(278px, 27%, 353px);
+  grid-template-rows: minmax(0, 1fr);
+}
+.jt-visual {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.jt-scene {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.jt-caption {
+  min-height: 34px;
+  padding: 4px 16px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 480;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.jt-caption span {
+  margin-left: auto;
+  text-align: right;
+}
+.jt-caption strong {
+  font-weight: 530;
+  color: var(--secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.jt-detail {
+  min-width: 0;
+  padding: 17px 18px 20px;
+  border-left: 1px solid var(--line);
+  background: var(--inspector);
+  font-size: 12px;
+  color: var(--muted);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.jt-head {
+  color: var(--text);
+  font-size: 15px;
+}
+.jt-head b {
+  font-weight: 590;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.jt-head svg,
+.jt-detail h4 svg {
+  color: var(--teal);
+  flex: none;
+}
+.jt-head span {
+  margin-left: auto;
+  border-radius: 6px;
+  white-space: nowrap;
+  color: var(--active-text);
+  background: var(--active-bg);
+  padding: 4px 7px;
+  font: 550 11px var(--mono);
+}
+.jt-source {
+  margin: 7px 0 13px;
+  font-size: 11px;
+}
+.jt-source span,
+.jt-row b,
+.jt-row span:last-child,
+.jt-detail h4 small {
+  margin-left: auto;
+  font: 11px var(--mono);
+}
+.jt-row {
+  margin: 5px 0;
+}
+.jt-row b {
+  font-size: 12px;
+  color: var(--secondary);
+}
+.jt-row strong {
+  font: 560 13px var(--mono);
+  color: var(--text);
+}
+.jt-detail section {
+  border-top: 1px solid var(--line);
+  margin-top: 13px;
+  padding-top: 14px;
+}
+.jt-detail h4 {
+  font-size: 12px;
+  font-weight: 570;
+  margin: 0 0 8px;
+  color: var(--text);
+}
+.jt-detail h4 small {
+  color: var(--muted);
+}
+.jt-detail dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 16px;
+  margin: 0;
+}
+.jt-detail dl > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.jt-detail dd {
+  margin: 0 0 0 3px;
+  color: var(--text);
+  font-family: var(--mono);
+}
+.jt-detail progress {
+  width: 100%;
+  height: 5px;
+  accent-color: var(--teal);
+  vertical-align: middle;
+}
+.jt-trend {
+  margin: 10px 0;
+}
+.jt-trend header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.jt-trend header span {
+  color: var(--secondary);
+}
+.jt-trend b {
+  font: 560 14px var(--mono);
+}
+.jt-plot {
+  height: 39px;
+  margin: 3px 3px 0;
+  position: relative;
+  border-bottom: 1px solid var(--line);
+  background: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px 16.67%);
+}
+.jt-point {
+  position: absolute;
+  bottom: 0;
+  transform: translateX(-50%);
+  padding: 0;
+  min-height: 2px;
+  width: 4px;
+  color: inherit;
+  background: none;
+  display: flex;
+  justify-content: center;
+}
+.jt-point i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  width: 2.5px;
+  background: currentColor;
+  opacity: 0.8;
+}
+.jt-point:hover i,
+.jt-point:focus-visible i {
+  opacity: 1;
+  background: var(--text);
+}
+.jt-loss .jt-point i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  align-self: flex-start;
+}
+.jt-peak {
+  position: absolute;
+  top: 0;
+  left: 0;
+  color: var(--muted);
+  font: 10px var(--mono);
+  padding: 2px;
+  background: var(--float);
+  opacity: 0;
+  pointer-events: none;
+}
+.jt-plot:hover .jt-peak,
+.jt-peak:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.jt-meta {
+  font: 10.5px var(--mono);
+  color: var(--dim);
+}
+.jt-evidence p {
+  line-height: 1.65;
+  margin: 4px 0;
+  font-size: 11.5px;
+}
+.jt-missing {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--muted);
+  padding: 24px;
+}
+@container (max-width:750px) {
+  .jt-body {
+    grid-template-columns: minmax(0, 1fr) 237px;
+  }
+  .jt-detail {
+    padding: 12px;
+  }
+  .jt-detail dl {
+    grid-template-columns: 1fr;
+  }
+  .jt-caption {
+    font-size: 10px;
+  }
+  .jt-bar {
+    gap: 7px;
+    padding: 0 9px;
+  }
+  .jt-bar .pick {
+    max-width: 45%;
+  }
+}
+@container (max-width:592px) {
+  .jt-body {
+    display: block;
+    overflow: auto;
+  }
+  .jt-visual {
+    height: 324px;
+  }
+  .jt-detail {
+    border: 0;
+    border-top: 1px solid var(--line);
+  }
+  .jt-detail dl {
+    grid-template-columns: 1fr 1fr;
+  }
+  .jt-bar > b {
+    display: none;
+  }
+  .jt-caption strong {
+    display: none;
+  }
+  .jt-bar button {
+    padding: 6px 4px;
+  }
+}
+
+.jt-meta div {
+  display: flex;
+  justify-content: space-between;
+  margin: 5px 0;
+}
+.jt-meta small {
+  font:
+    11px/1.65 -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+  color: var(--muted);
+}
+.jt-source {
+  overflow-wrap: anywhere;
+}
+.jt-source span {
+  white-space: nowrap;
+}
+.jt-body[data-gap] .jt-scene {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.jt-body[data-gap] :is(.mf-js-tag, .mf-js-leads, .mf-js-toolbar) {
+  visibility: hidden;
+}
+.jt-gap {
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+}

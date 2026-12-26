@@ -146,6 +146,46 @@ private final class Log {
         precondition(verifiedRows.allSatisfy { $0["threads"] == nil })
         print("✓ Framework hint allow-list and legacy or invalid process fields")
 
+        let observation: Object = ["started": 8192, "scope": "owner", "family": "Qwen",
+            "launcher": "Megatron", "cpu": 215.7, "sm": 0, "mem": 31, "smAt": 80, "tp": 2,
+            "heads": 32, "layers": 48, "step": 7, "loss": 0.419, "lr": 0.001, "total": 200,
+            "logAt": 91, "output": "file", "text": "private", "args": "private", "paths": "private"]
+        var withJob = body
+        withJob["processes"] = [["pid": 9, "gpu": 0, "name": "python", "observation": observation] as Object]
+        let packet = ProbeWire.prefix + (try JSONSerialization.data(withJSONObject: withJob))
+        let normalized = ProbeWire.sample(packet, host:"fixture", interval:1, now:100)!
+        let job = (normalized["processes"] as! [Object])[0]["observation"] as! Object
+        precondition(job["sm"] as? Double == 0 && job["mem"] as? Double == 31)
+        precondition(job["loss"] as? Double == 0.419 && job["total"] as? Int == 200)
+        precondition(job["layers"] as? Int == 48 && job["family"] as? String == "Qwen")
+        precondition(job["text"] == nil && job["args"] == nil && job["paths"] == nil)
+        let off = ProbeWire.sample(packet, host:"fixture", interval:1, now:100, hints:false)!
+        let filtered = (off["processes"] as! [Object])[0]["observation"] as! Object
+        precondition(filtered["sm"] != nil && filtered["step"] == nil && filtered["family"] == nil)
+        for scope in ["other","unknown"] {
+            var foreign = observation
+            foreign["scope"] = scope
+            let restricted = JobObservation.clean(foreign,remote:100)!
+            precondition(restricted["cpu"] as? Double == 215.7 && restricted["mem"] != nil)
+            precondition(restricted["output"] == nil && restricted["family"] == nil &&
+                restricted["loss"] == nil && restricted["tp"] == nil && restricted["step"] == nil)
+        }
+        var dirty = observation
+        for (k,v) in ["family":"other-model", "layers":true, "tp":-1, "seq":1.3, "sm":101,
+                      "mem":true, "loss":-2, "total":6, "output":"private"] as Object { dirty[k]=v }
+        let rejectedFields = JobObservation.clean(dirty,remote:100)!
+        for key in ["family","layers","tp","seq","sm","smAt","mem","loss","total","output"] {
+            precondition(rejectedFields[key] == nil)
+        }
+        precondition(JobObservation.clean(observation,remote:5100)?["sm"] == nil)
+        precondition(JobObservation.clean(observation,remote:89)?["step"] == nil)
+        precondition(JobObservation.clean(observation,remote:3000,elapsed:1)?["step"] == nil)
+        precondition(JobObservation.clean(observation,remote:3000,elapsed:3)?["step"] as? Int == 7)
+        precondition(rejectedFields["step"] == nil)
+        dirty["started"] = 0
+        precondition(JobObservation.clean(dirty,remote:100) == nil)
+        print("✓ Job identity, timestamp bounds, ownership, field allow-list and privacy switch")
+
         let invalidMetrics = #"MF1 {"ts":10,"source":"NVML + nvidia-smi","note":"Partial GPU query.","gpus":[{"index":0,"name":"legacy","vendor":"NVIDIA","util":4294967295,"memUtil":101,"memUsed":99,"memTotal":8,"rx":-1,"tx":0,"powerLimit":0},{"index":2,"name":"fixture","vendor":"NVIDIA","util":100,"memUsed":0,"memTotal":32}],"processes":null,"system":{"cpu":-1,"cores":8,"swapTotal":0,"swapUsed":0}}"#
         let partial = ProbeWire.sample(Data(invalidMetrics.utf8), host: "sample", interval: 1, now: 10)!
         let inventory = partial["gpus"] as! [Object]

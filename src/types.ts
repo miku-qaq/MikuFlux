@@ -1,7 +1,36 @@
 export type Lang = 'zh' | 'en'
 export type Num = number | null
 export type Metric = 'util' | 'memUsed' | 'power' | 'temp' | 'rx' | 'tx' | 'nvRx' | 'nvTx' | 'memUtil'
+// Observations belong to one Linux process incarnation on one device.
+export interface Observation {
+  started: number
+  scope: 'owner' | 'other' | 'unknown'
+  sm?: number
+  mem?: number
+  smAt?: number
+  cpu?: number
+  family?: string
+  launcher?: string
+  layers?: number
+  hidden?: number
+  heads?: number
+  experts?: number
+  seq?: number
+  tp?: number
+  pp?: number
+  dp?: number
+  ep?: number
+  cp?: number
+  batch?: number
+  step?: number
+  total?: number
+  loss?: number
+  lr?: number
+  logAt?: number
+  output?: 'file' | 'pipe' | 'tty' | 'unavailable'
+}
 export interface Proc {
+  observation?: Observation
   framework?: 'pytorch' | 'pytorch-autograd' | null
   pid: number
   gpu: number

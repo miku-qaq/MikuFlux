@@ -82,6 +82,9 @@ final class Store {
     if let procs = sample["processes"] as? [[String: Any]] {
       safe["processes"] = procs.map { row -> [String: Any] in
         var r = row.filter { ["pid", "gpu", "user", "name", "memory", "elapsed"].contains($0.key) }
+        if let remote = sample["remoteTs"] as? Int {
+          r["observation"] = JobObservation.clean(row["observation"], remote: remote, elapsed: (row["elapsed"] as? NSNumber)?.doubleValue)
+        }
         r["command"] = NSNull()
         r["framework"] = NSNull()
         if let hint = row["framework"] as? String, hint == "pytorch" || hint == "pytorch-autograd" {

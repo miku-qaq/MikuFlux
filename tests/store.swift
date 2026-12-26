@@ -17,13 +17,15 @@ private let secret = "private-test-argument-ad89f70"
 private let demoSource = "simulated-source-b9e063f"
 
 private func sample(_ ts: Int, host: String = "a", source: String = "NVML") -> Row {
-    ["host": host, "ts": ts, "interval": 1, "source": source,
+    ["host": host, "ts": ts, "remoteTs": ts, "interval": 1, "source": source,
      "gpus": [["index": 0, "name": "example", "util": 0, "temp": NSNull()] as Row],
      "processes": [
         ["gpu": 0, "pid": 42, "user": "tester", "name": "train", "memory": 100,
-         "command": "/usr/bin/train --parameter " + secret] as Row,
+         "command": "/usr/bin/train --parameter " + secret,
+         "observation": ["started": 123, "scope": "owner", "layers":32, "sm":0, "smAt":ts, "log":secret] as Row] as Row,
         ["gpu": 0, "pid": 43, "user": "tester", "name": "worker", "memory": NSNull(),
-         "command": "/usr/bin/worker " + secret] as Row
+         "command": "/usr/bin/worker " + secret,
+         "observation": ["started": 124, "scope": "other", "family":"GPT", "layers":12, "args":secret] as Row] as Row
      ], "links": [], "system": NSNull()]
 }
 
@@ -90,6 +92,11 @@ private func privacy(_ file: URL) throws {
     guard let processes = quoted[0]["processes"] as? [Row],
           let device = (quoted[0]["gpus"] as? [Row])?.first else { throw TestFailure("Missing nested fields") }
     try check(processes.count == 2 && processes.allSatisfy { $0["command"] is NSNull }, "Command redaction")
+    let savedJob=processes[0]["observation"] as? Row
+    let foreign=processes[1]["observation"] as? Row
+    try check(savedJob?["layers"] as? Int == 32 && savedJob?["sm"] as? Int == 0, "Missing observed data")
+    try check(foreign?["started"] as? Int == 124 && foreign?["layers"] == nil && foreign?["family"] == nil,
+              "Foreign model data persisted")
     try check(processes[0]["pid"] as? Int == 42 && processes[0]["memory"] as? Int == 100, "Process metadata lost")
     try check((original["processes"] as? [Row])?.first?["command"] is String, "Append mutated the caller's sample")
     try check(device["util"] as? Int == 0 && device["temp"] is NSNull, "Null and zero must stay distinct")

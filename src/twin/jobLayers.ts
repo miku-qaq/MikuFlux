@@ -1,0 +1,222 @@
+import * as T from 'three'
+import type { GPU } from '../types'
+import { Parts, plane } from './geometry'
+
+export const maxSheets = 16
+export function layerCount(value?: number) {
+  return value != null && value > 0 && Number.isSafeInteger(value) ? value : undefined
+}
+export function processSM(gpu: GPU, sm?: number) {
+  return gpu.vendor === 'NVIDIA' && sm != null && sm >= 0 && sm <= 100 && Number.isFinite(sm) ? sm : undefined
+}
+const width = 2.12,
+  depth = 1.56
+const vertex = /* glsl */ `
+  varying vec3 point, n;
+  varying vec2 st;
+  void main(){
+    point=position;
+    st=uv;
+    n=normal;
+    gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+  }
+`
+// Every thin sheet has the same etching. A single process-level matrix on
+// the lid can vary; there is no inferred current layer or traversal order.
+const glass = /* glsl */ `
+  varying vec3 point,n;
+  uniform float light, lid, rate, phase;
+  uniform vec2 size;
+  float box(vec2 p,vec2 r){
+    vec2 aa=max(vec2(.001),fwidth(p)*.5);
+    vec2 k=1.-smoothstep(r-aa,r+aa,abs(fract(p)-.5));
+    return k.x*k.y;
+  }
+  float random(vec2 p){
+    vec3 q=fract(p.xyx*vec3(.1347,.1221,.1077));
+    q+=dot(q,q.yzx+34.33);
+    return fract((q.x+q.y)*q.z);
+  }
+  void main(){
+    vec2 q=abs(point.xz);
+    vec2 edge=size*.5-q;
+    float d=min(min(edge.x,edge.y),(edge.x+edge.y-.115)*.707);
+    float aa=max(.001,fwidth(d)*.6);
+    float lip=1.-smoothstep(.010-aa,.010+aa,d);
+    float band=1.-smoothstep(.004-aa,.004+aa,abs(d-.066));
+    float rim=1.-smoothstep(.0,.12,d);
+    float glint=pow(.5+.5*cos(point.x*4.-point.z*5.),5.);
+    vec3 ink=mix(vec3(.457,.635,1.),vec3(.268,.384,.789),light);
+    vec3 body=mix(vec3(.186,.273,.554),vec3(.53,.665,.967),light);
+    vec3 edgeColor=mix(vec3(.57,.78,1.),vec3(.209,.352,.753),light);
+    if(n.y<.99){
+      float spec=pow(.5+.5*cos(point.x*2.9+point.z*3.4),3.);
+      vec3 shine=mix(ink,edgeColor,spec);
+      shine=mix(shine,vec3(.88,.972,1.),step(.1,n.y)*(.38+.36*spec));
+      gl_FragColor=vec4(shine, .76+.15*spec);
+      return;
+    }
+    // The chamfer, registration marks and etched bus bars are static.
+    vec2 uv=point.xz/size+.5;
+    float corner=step(.69,q.x)*step(.48,q.y);
+    float reg=1.-smoothstep(.018,.034,length(edge-vec2(.133)));
+    float bars=box(uv*vec2(40.,1.),vec2(.205,.5))*step(q.x,.73)*step(.666,q.y);
+    float rule=max(corner*band,max(reg,bars*(.10+.90*lid)));
+    float sheen=pow(.5+.5*cos(dot(uv,vec2(5.5,-5.9))),5.);
+    float etch=1.-box(uv*vec2(8.,6.),vec2(.472));
+    float alpha=.106+.13*rim+.065*sheen+.034*etch;
+    vec3 color=mix(body,ink,.13+rim*.48+sheen*.23);
+    if(lid>.5){
+      vec2 inner=point.xz/vec2(1.76,1.15)+.5;
+      vec2 grid=inner*vec2(24.,16.);
+      vec2 cell=floor(grid);
+      float inside=step(max(abs(inner.x-.5),abs(inner.y-.5)),.5);
+      float pixel=box(grid,vec2(.421,.396));
+      float quad=box(grid/vec2(6.,4.),vec2(.457,.441));
+      float oct=box(grid/vec2(12.,8.),vec2(.480,.473));
+      float area=inside*pixel*quad*oct;
+      float tone=random(cell);
+      // A moving threshold illustrates aggregate activity, not the identity
+      // or occupancy of any particular SM.
+      float threshold=abs(fract(tone+phase/12.5663706)*2.-1.);
+      float live=1.-smoothstep(rate-.066,rate+.066,.066+.868*threshold);
+      float wave=pow(.5+.5*cos(cell.x*.34+cell.y*.42+phase+.7*sin(phase*.5+cell.y*.29)),2.4);
+      float gain=live*(.64+.32*wave+.04*tone);
+      vec3 quiet=mix(vec3(.33,.452,.69),vec3(.36,.469,.70),light);
+      vec3 signal=mix(vec3(.62,.55,1.08),vec3(.24,.145,.825),light)+
+                   vec3(.34,.405,.20)*wave*(1.-.42*light)+vec3(.11,.06,.1)*tone;
+      float trace=box(grid*vec2(3.,5.),vec2(.422,.47));
+      signal*=.92+.16*trace;
+      color=mix(color,signal,.16*inside*gain);
+      color=mix(color,mix(quiet,signal,gain),area);
+      alpha+=.26+.12*inside+area*(.15+.36*live);
+      rule=max(rule,band*.43);
+    }
+    float stroke=max(lip,.85*rule);
+    vec3 shine=mix(edgeColor,vec3(.91,.957,1.),glint*.77+reg*.21);
+    gl_FragColor=vec4(mix(color,shine,stroke),mix(min(.975,alpha),1.,stroke));
+  }
+`
+
+// Soft spill from the process surface only. Its strength is unrelated to
+// card utilization and it disappears immediately on zero or missing SM.
+const spill = /* glsl */ `
+  varying vec2 st;
+  uniform float rate, light;
+  uniform vec2 size;
+  void main(){
+    vec2 corner=max((abs(st-.5)*(size+1.)-size*.5)+.19,vec2(0.));
+    float d=max(0.,length(corner)-.19);
+    float opacity=(.103*exp(-d*d*22.)+.154*exp(-d*d*183.))*max(0.,rate);
+    gl_FragColor=vec4(.31,.22,.97,opacity*mix(1.,.67,light));
+  }
+`
+
+// A static dashed projection guide, not a link or an activity indicator.
+const guide = /* glsl */ `
+  varying vec2 st;
+  uniform float light;
+  void main(){
+    float dash=1.-smoothstep(.22,.38,abs(fract(st.y*14.)-.5));
+    vec3 ink=mix(vec3(.572,.729,1.),vec3(.205,.31,.73),light);
+    gl_FragColor=vec4(ink,.69*dash*(1.-smoothstep(.22,.51,abs(st.x-.5))));
+  }
+`
+const shadow = /* glsl */ `
+  varying vec2 st;
+  uniform float light;
+  void main(){
+    vec2 p=abs(st-.5)*vec2(7.6,6.8)-vec2(1.57,1.25);
+    float d=length(max(p,vec2(0.)));
+    float density=.49*exp(-d*d*4.8)+.25*exp(-d*d*1.73)+.18*exp(-d*d*17.);
+    gl_FragColor=vec4(.035,.074,.11,density*mix(.84,.34,light));
+  }
+`
+
+export function jobLayers() {
+  const group = new T.Group()
+  const uniforms = {
+    phase: { value: 0 },
+    rate: { value: -1 },
+    light: { value: 0 },
+    size: { value: new T.Vector2(width, depth) },
+  }
+  const shader = (fragmentShader: string, lid = false) =>
+    new T.ShaderMaterial({
+      uniforms: { ...uniforms, lid: { value: Number(lid) } },
+      transparent: true,
+      depthWrite: false,
+      vertexShader: vertex,
+      fragmentShader,
+    })
+  const floor = plane(7.6, 6.8, -0.17, shader(shadow))
+  floor.renderOrder = -5
+  group.add(floor)
+  const halo = plane(width + 1, depth + 1, 0, shader(spill))
+  halo.renderOrder = 21
+  group.add(halo)
+  const geometry = new Parts().plate(0, 0, -0.028, width, depth, 0.028, '#ffffff', 0.115, 0.008).geometry()
+  const body = shader(glass),
+    top = shader(glass, true)
+  const plates = Array.from({ length: maxSheets }, (_, i) => {
+    const plate = new T.Mesh(geometry, i === 0 ? top : body)
+    plate.renderOrder = 22 - i
+    group.add(plate)
+    return plate
+  })
+  const guideInk = shader(guide)
+  guideInk.side = T.DoubleSide
+  guideInk.forceSinglePass = true
+  const posts: T.Mesh[] = []
+  for (const x of [-1, 1])
+    for (const z of [-1, 1]) {
+      const post = new T.Mesh(new T.PlaneGeometry(0.015, 1), guideInk)
+      post.position.set(x * (width * 0.5 - 0.133), 0, z * (depth * 0.5 - 0.133))
+      post.renderOrder = 1
+      posts.push(post)
+      group.add(post)
+    }
+  let low = 0,
+    high = 0,
+    count = 0
+  function configure(layers?: number, rise = 0) {
+    const n = Math.min(maxSheets, layerCount(layers) ?? 1)
+    count = n
+    low = 1.91 + rise - 0.25 * Math.min(1, (n - 1) / 6)
+    const spacing = Math.min(0.235, 1.21 / Math.max(1, n - 1))
+    high = low + (n - 1) * spacing
+    halo.position.y = high - 0.034
+    plates.forEach((p, i) => {
+      p.visible = i < n
+      p.position.y = high - i * spacing
+    })
+    for (const post of posts) {
+      post.position.y = (low + 0.555) / 2
+      post.scale.y = low - 0.555
+    }
+  }
+  function turn(angle: number) {
+    for (const post of posts) post.rotation.y = angle
+  }
+  function update(sm: number | undefined, isLight: boolean, elapsed: number) {
+    uniforms.light.value = Number(isLight)
+    const rate = sm == null ? -1 : sm / 100
+    halo.visible = rate > 0
+    uniforms.rate.value = rate
+    if (rate > 0) uniforms.phase.value = (uniforms.phase.value + elapsed * (1.4 + rate * 2.9)) % (Math.PI * 4)
+  }
+  return {
+    group,
+    turn,
+    configure,
+    update,
+    width,
+    depth,
+    get high() {
+      return high
+    },
+    get count() {
+      return count
+    },
+  }
+}
