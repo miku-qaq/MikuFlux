@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
-import { ChartGantt, ChevronLeft, ChevronRight, FileUp, Play, RotateCcw, Search, X } from 'lucide-react'
+import { ChartGantt, ChevronLeft, ChevronRight, Play, RotateCcw, Search, X } from 'lucide-react'
 import type { Lang } from '../types'
 import { useTheme } from '../theme'
 import { Empty } from './shared'
-import { importTrace, overlap } from './traceParser'
+import { overlap } from './traceParser'
 import type { EventKind, Span, TraceData } from './traceParser'
 import TracePlayback from './TracePlayback'
 import './trace.css'
@@ -29,7 +29,7 @@ const pad = 142
 const rowHeight = 28
 const maxLanes = 64
 type Range = [number, number]
-function time(us: number) {
+export function time(us: number) {
   if (us >= 1_000_000) return +(us / 1_000_000).toFixed(4) + ' s'
   if (us >= 1000) return +(us / 1000).toFixed(3) + ' ms'
   return +us.toFixed(3) + ' µs'
@@ -239,14 +239,31 @@ function Pager({
   )
 }
 
-function TraceResult({ data, lang }: { data: TraceData; lang: Lang }) {
+export default function TraceResult({
+  data,
+  lang,
+  local,
+  active,
+  reduced,
+}: {
+  data: TraceData
+  lang: Lang
+  local: boolean
+  active: boolean
+  reduced: boolean
+}) {
   const z = lang === 'zh'
   const colors = eventColors[useTheme()]
   const [rank, setRank] = useState('')
   const [device, setDevice] = useState('')
   const [q, setQuery] = useState('')
   const [selection, setSelection] = useState<Span>()
-  const [playback, setPlayback] = useState(false)
+  const [playback, setPlayback] = useState(local)
+  const initial = useRef(local)
+  const bookmark = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    initial.current = false
+  }, [])
   const [range, setRange] = useState<Range>([0, data.duration])
   const [page, setPage] = useState(0)
   const ranks = useMemo(() => names(data.events, 'rank'), [data])
@@ -269,6 +286,7 @@ function TraceResult({ data, lang }: { data: TraceData; lang: Lang }) {
   const search = z ? '筛选事件名称' : 'Filter event names'
   const legend = z ? ['计算', '通信', '阶段', '其他'] : ['Compute', 'Communication', 'Phase', 'Other']
   function reset() {
+    bookmark.current = undefined
     setPage(0)
     setSelection(undefined)
   }
@@ -283,6 +301,7 @@ function TraceResult({ data, lang }: { data: TraceData; lang: Lang }) {
       index = group.indexOf(event)
     }
     setPage(Math.floor(index / pageSize))
+    if (!playback) bookmark.current = event.start
     setSelection(event)
     setPlayback(false)
   }
@@ -346,31 +365,35 @@ function TraceResult({ data, lang }: { data: TraceData; lang: Lang }) {
           ))}
         </div>
       </div>
-      <div className="vx-stats">
-        <div>
-          {z ? '窗口时长' : 'Window'}
-          <strong>{time(end - start)}</strong>
-        </div>
-        <div>
-          {z ? '区间事件' : 'Spans'}
-          <strong>{group.length.toLocaleString()}</strong>
-        </div>
-        <div>
-          {z ? '重叠 / 通信时间' : 'Overlap / comm. time'}
-          <strong>
-            {stats.ratio == null ? '—' : time(stats.shared) + ' / ' + time(stats.communication)}
-          </strong>
-        </div>
-        <div>
-          {z ? '通信重叠率' : 'Comm. overlap'}
-          <strong>{stats.ratio == null ? '—' : (100 * stats.ratio).toFixed(1) + '%'}</strong>
-        </div>
-      </div>
-      <p className="vx-note">
-        {z
-          ? '仅对同一 Rank、进程、设备内可识别的计算与通信 kernel 分别取并集，再按通信时长汇总。信息不足时留空。跨机时钟未经对齐。'
-          : 'Union of identified compute and communication kernels per rank, process and device. Weighted by comparable communication time. Clocks across hosts are not aligned.'}
-      </p>
+      {!playback && (
+        <>
+          <div className="vx-stats">
+            <div>
+              {z ? '窗口时长' : 'Window'}
+              <strong>{time(end - start)}</strong>
+            </div>
+            <div>
+              {z ? '区间事件' : 'Spans'}
+              <strong>{group.length.toLocaleString()}</strong>
+            </div>
+            <div>
+              {z ? '重叠 / 通信时间' : 'Overlap / comm. time'}
+              <strong>
+                {stats.ratio == null ? '—' : time(stats.shared) + ' / ' + time(stats.communication)}
+              </strong>
+            </div>
+            <div>
+              {z ? '通信重叠率' : 'Comm. overlap'}
+              <strong>{stats.ratio == null ? '—' : (100 * stats.ratio).toFixed(1) + '%'}</strong>
+            </div>
+          </div>
+          <p className="vx-note">
+            {z
+              ? '仅对同一 Rank、进程、设备内可识别的计算与通信 kernel 分别取并集，再按通信时长汇总。信息不足时留空。跨机时钟未经对齐。'
+              : 'Union of identified compute and communication kernels per rank, process and device. Weighted by comparable communication time. Clocks across hosts are not aligned.'}
+          </p>
+        </>
+      )}
     </>
   )
   if (playback) {
@@ -386,6 +409,10 @@ function TraceResult({ data, lang }: { data: TraceData; lang: Lang }) {
           formatTime={time}
           lang={lang}
           inspect={inspect}
+          visible={active}
+          reduced={reduced}
+          autoplay={initial.current && !reduced}
+          bookmark={bookmark}
         />
       </>
     )
@@ -478,12 +505,12 @@ function TraceResult({ data, lang }: { data: TraceData; lang: Lang }) {
             {shown.map((event, i) => (
               <tr key={i} data-selected={event === selection}>
                 <td>
-                  <button type="button" onClick={() => setSelection(event)}>
+                  <button type="button" onClick={() => inspect(event)}>
                     <i className="vx-dot" style={{ background: colors[event.kind] }} /> {event.op}
                   </button>
                 </td>
                 <td className="vx-copy" title={event.name}>
-                  <button type="button" onClick={() => setSelection(event)}>
+                  <button type="button" onClick={() => inspect(event)}>
                     {event.name}
                   </button>
                 </td>
@@ -507,111 +534,5 @@ function TraceResult({ data, lang }: { data: TraceData; lang: Lang }) {
             ' metadata, instant or invalid records. Name filters change tracks and rows only.'}
       </p>
     </>
-  )
-}
-
-export default function Trace({ lang }: { lang: Lang }) {
-  const z = lang === 'zh'
-  const [trace, setTrace] = useState<{ name: string; data: TraceData; id: number }>()
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [hover, setHover] = useState(false)
-  const input = useRef<HTMLInputElement>(null)
-  const sequence = useRef(0)
-  async function open(file?: File) {
-    if (!file) return
-    const id = ++sequence.current
-    setError('')
-    setLoading(true)
-    try {
-      const data = await importTrace(file)
-      if (id === sequence.current) setTrace({ name: file.name, data, id })
-    } catch (error) {
-      if (id === sequence.current) setError(error instanceof Error ? error.message : 'format')
-    } finally {
-      if (id === sequence.current) setLoading(false)
-    }
-  }
-  return (
-    <section
-      className="vx-root vx-trace"
-      data-drag={hover}
-      onDragOver={(e) => {
-        e.preventDefault()
-        setHover(true)
-      }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHover(false)
-      }}
-      onDrop={(e) => {
-        e.preventDefault()
-        setHover(false)
-        void open(e.dataTransfer.files[0])
-      }}
-    >
-      <div className="vx-header">
-        <h2>{z ? '离线追踪' : 'Offline trace'}</h2>
-        <input
-          ref={input}
-          hidden
-          type="file"
-          accept=".json,.gz,.trace,application/json"
-          onChange={(e) => {
-            void open(e.target.files?.[0])
-            e.target.value = ''
-          }}
-        />
-        <button type="button" className="vx-btn" onClick={() => input.current?.click()} disabled={loading}>
-          <FileUp size={15} />
-          {loading ? (z ? '读取中…' : 'Reading…') : z ? '导入 Trace' : 'Import trace'}
-        </button>
-        {trace && (
-          <div className="vx-source">
-            {trace.name}
-            <button
-              type="button"
-              className="vx-btn vx-icon"
-              disabled={loading}
-              title={z ? '移除追踪' : 'Clear trace'}
-              onClick={() => {
-                setTrace(undefined)
-                setError('')
-              }}
-            >
-              <X size={14} />
-            </button>
-          </div>
-        )}
-      </div>
-      {error && (
-        <p className="vx-file-error" role="alert">
-          {error === 'large'
-            ? z
-              ? '文件或解压后的内容超过 96 MiB。'
-              : 'The file or decompressed content exceeds 96 MiB.'
-            : error === 'empty'
-              ? z
-                ? '未找到有效的 X 或 B/E 时长事件。'
-                : 'No valid X or B/E spans found.'
-              : z
-                ? '无法读取。请选择 Chrome Trace 格式的 JSON 或 JSON.GZ 文件。'
-                : 'Could not read file. Choose Chrome Trace JSON or JSON.GZ.'}
-        </p>
-      )}
-      {trace ? (
-        <TraceResult key={trace.id} data={trace.data} lang={lang} />
-      ) : (
-        <button type="button" className="vx-drop" disabled={loading} onClick={() => input.current?.click()}>
-          <FileUp size={30} strokeWidth={1.4} />
-          <strong>
-            {z ? '拖入 PyTorch Profiler 或 Chrome Trace' : 'Drop a PyTorch Profiler or Chrome trace'}
-          </strong>
-          <span>JSON · JSON.GZ · ≤ 96 MiB</span>
-          <span>
-            {z ? '仅在本机读取，不启动远程追踪。' : 'Local analysis only. No remote profiling is started.'}
-          </span>
-        </button>
-      )}
-    </section>
   )
 }

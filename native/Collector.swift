@@ -94,7 +94,20 @@ enum ProbeWire {
     }
     private static func metrics(_ raw: Object, _ keys: [String]) -> Object {
         var result: Object = [:]
-        for key in keys { result[key] = (number(raw[key]) as Any?) ?? NSNull() }
+        for key in keys {
+            result[key] = NSNull()
+            guard let n = number(raw[key]), n.doubleValue >= 0 else { continue }
+            switch key {
+            case "cpu", "util", "memUtil": guard n.doubleValue <= 100 else { continue }
+            case "memTotal", "diskTotal", "powerLimit", "cores": guard n.doubleValue > 0 else { continue }
+            default: break
+            }
+            result[key] = n
+        }
+        for (used, total) in [("memUsed", "memTotal"), ("swapUsed", "swapTotal"), ("diskUsed", "diskTotal")] {
+            if let value = result[used] as? NSNumber, let capacity = result[total] as? NSNumber,
+               value.doubleValue > capacity.doubleValue { result[used] = NSNull() }
+        }
         return result
     }
 
@@ -121,7 +134,7 @@ enum ProbeWire {
             "processes": NSNull(), "system": NSNull()
         ]
         sample["note"] = string(raw["note"])
-        if let processes = raw["processes"] as? [Object], processes.count <= 4096 {
+        if !gpus.isEmpty, let processes = raw["processes"] as? [Object], processes.count <= 4096 {
             var accepted = [Object]()
             for record in processes {
                 guard let pid = integer(record["pid"]), pid > 0,

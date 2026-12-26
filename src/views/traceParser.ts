@@ -171,8 +171,12 @@ export function overlap(events: Span[], begin = 0, end = Infinity) {
 
 export const fileLimit = 96 * 1024 * 1024
 export async function importTrace(file: File) {
+  return (await readTrace(file, fileLimit)).data
+}
+export async function readTrace(file: File, budget: number) {
   if (file.size > fileLimit) throw new Error('large')
   let text = ''
+  let bytes = file.size
   if (file.name.toLowerCase().endsWith('.gz')) {
     const reader = file.stream().pipeThrough(new DecompressionStream('gzip')).getReader()
     const decoder = new TextDecoder()
@@ -181,13 +185,17 @@ export async function importTrace(file: File) {
       const { value, done } = await reader.read()
       if (done) break
       length += value.byteLength
-      if (length > fileLimit) {
+      if (length > budget) {
         await reader.cancel()
         throw new Error('large')
       }
       text += decoder.decode(value, { stream: true })
     }
+    bytes = length
     text += decoder.decode()
-  } else text = await file.text()
-  return parseTrace(JSON.parse(text))
+  } else {
+    if (file.size > budget) throw new Error('large')
+    text = await file.text()
+  }
+  return { data: parseTrace(JSON.parse(text)), bytes }
 }

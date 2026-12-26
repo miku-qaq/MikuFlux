@@ -12,6 +12,7 @@ import {
   Gauge,
   ListTree,
   History,
+  Workflow,
   Bell,
 } from 'lucide-react'
 import { useEffect, useRef } from 'react'
@@ -25,6 +26,7 @@ export const nav = [
   ['gpu', 'GPU 监控', 'GPU Monitor', Gauge],
   ['process', '进程', 'Processes', ListTree],
   ['timeline', '时间线', 'Timeline', History],
+  ['trace', '训练追踪', 'Training trace', Workflow],
   ['alerts', '告警', 'Alerts', Bell],
 ] as const
 export type Page = (typeof nav)[number][0]
@@ -204,7 +206,7 @@ export default function Sidebar({
       <div className="foot">
         <i className={'dot ' + (active ? 'online' : 'offline')} />
         <span>{demo ? (z ? '模拟数据' : 'Simulation') : active + (z ? ' 台已连接' : ' online')}</span>
-        <small>v0.2.0</small>
+        <small>v0.3.0</small>
       </div>
     </aside>
   )

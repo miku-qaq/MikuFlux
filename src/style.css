@@ -1887,3 +1887,7 @@ time,
     padding: 3px 6px;
   }
 }
+.training-pane {
+  position: absolute;
+  inset: 0;
+}

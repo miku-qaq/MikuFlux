@@ -8,9 +8,14 @@ import { overlap } from './traceParser'
 import type { EventKind, Span } from './traceParser'
 import { trainingSteps } from './traceSteps'
 import StepProgress from './StepProgress'
+import TraceScene from '../twin/TraceScene'
 import './trace-playback.css'
 
 interface PlaybackProps {
+  visible: boolean
+  reduced: boolean
+  autoplay: boolean
+  bookmark: { current: number | undefined }
   events: Span[]
   range: [number, number]
   selection?: Span
@@ -41,6 +46,7 @@ function indexSpans(events: Span[]) {
   })
   return {
     lanes: order.filter((kind) => kinds.has(kind)),
+    hasKernels: events.some((e) => e.kernel),
     at(time: number) {
       const active: Span[] = []
       for (let b = 0; b < lastEnd.length && events[b * block].start <= time; b++) {
@@ -123,12 +129,24 @@ export default function TracePlayback({
   formatTime,
   lang,
   inspect,
+  visible,
+  reduced,
+  autoplay,
+  bookmark,
 }: PlaybackProps) {
   const [start, end] = range
   const z = lang === 'zh'
-  const [cursor, setCursor] = useState(Math.max(start, selection?.start ?? start))
+  const [cursor, setCursor] = useState(Math.max(start, bookmark.current ?? selection?.start ?? start))
   const [seconds, setSeconds] = useState(20)
-  const [running, setRunning] = useState<{ from: number; at: number } | null>(null)
+  const [running, setRunning] = useState<{ from: number; at: number } | null>(() =>
+    autoplay && visible ? { from: start, at: performance.now() } : null,
+  )
+  useEffect(() => {
+    bookmark.current = cursor
+  }, [bookmark, cursor])
+  useEffect(() => {
+    if (!visible) setRunning(null)
+  }, [visible])
   const index = useMemo(() => indexSpans(events), [events])
   const steps = useMemo(() => trainingSteps(events), [events])
   const active = useMemo(() => index.at(cursor), [index, cursor])
@@ -228,6 +246,9 @@ export default function TracePlayback({
           {z ? '拖动时间线定位 · 方向键逐事件跳转' : 'Drag to seek · Arrow keys step through events'}
         </span>
       </div>
+      {visible && (
+        <TraceScene events={events} cursor={cursor} lang={lang} inspect={inspect} reduced={reduced} />
+      )}
       <StepProgress steps={steps} cursor={cursor} lang={lang} format={formatTime} seek={seek} />
       <div className="tp-map">
         <div className="tp-lanes">
@@ -283,13 +304,17 @@ export default function TracePlayback({
         </strong>
         <span data-overlap={simultaneous}>
           <Layers2 size={14} />
-          {simultaneous
+          {!index.hasKernels
             ? z
-              ? '计算与通信 kernel 正在重叠'
-              : 'Compute and communication kernels overlap'
-            : z
-              ? '此刻未确认 kernel 重叠'
-              : 'No confirmed kernel overlap now'}
+              ? '当前范围无设备 kernel 记录'
+              : 'No device kernels in this window'
+            : simultaneous
+              ? z
+                ? '计算与通信 kernel 正在重叠'
+                : 'Compute and communication kernels overlap'
+              : z
+                ? '此刻未确认 kernel 重叠'
+                : 'No confirmed kernel overlap now'}
         </span>
       </div>
       <div className="tp-events">

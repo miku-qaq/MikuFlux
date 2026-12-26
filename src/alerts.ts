@@ -1,4 +1,4 @@
-import type { Sample, Lang } from './types.ts'
+import type { GPU, Sample, Lang } from './types.ts'
 import { idle, percent } from './model.ts'
 export const defaults = {
   temp: 85,
@@ -19,6 +19,9 @@ export interface Alarm {
   en: string
 }
 export const message = (a: Alarm, l: Lang) => (a.gpu == null ? '' : 'GPU ' + a.gpu + ' · ') + a[l]
+// Do not compare measurements across a replacement in the same slot.
+const deviceKey = (g: GPU) => JSON.stringify([g.index, g.vendor, g.uuid || [g.name, g.bus || '']]) + ':'
+
 export class Watcher {
   prev?: Sample
   since = new Map<string, number>()
@@ -36,7 +39,10 @@ export class Watcher {
     const alarms: Alarm[] = []
     const { ts, host } = s
     let prev = this.prev
-    if (prev && (prev.host !== host || ts - prev.ts > Math.max(3500, prev.interval * 2500))) {
+    if (
+      prev &&
+      (prev.host !== host || ts <= prev.ts || ts - prev.ts > Math.max(prev.interval, s.interval) * 1500)
+    ) {
       prev = undefined
       this.since.clear()
     }
@@ -60,9 +66,12 @@ export class Watcher {
       alarms.push({ ts, host, zh, en, gpu })
     }
     const check = emit.bind(this)
+    const before = new Map(prev?.gpus.map((g) => [deviceKey(g), g]))
+    const now = new Set(s.gpus.map(deviceKey))
+    check('host:no-device', !s.gpus.length, r.hold, '未采集到任何设备', 'No devices reported')
     for (const g of s.gpus) {
       const id = g.index
-      const key = (g.uuid ?? id) + ':'
+      const key = deviceKey(g)
       check(key + 'idle', idle(s, g), r.idle, '持续空闲', 'Sustained idle', id)
       check(key + 'temp', g.temp != null && g.temp >= r.temp, r.hold, '温度过高', 'High temperature', id)
       check(
@@ -73,7 +82,7 @@ export class Watcher {
         'Memory pressure',
         id,
       )
-      const old = prev?.gpus.find((p) => p.index === id && p.uuid === g.uuid)
+      const old = before.get(key)
       check(
         key + 'drop',
         g.memUsed != null && old?.memUsed != null && old.memUsed - g.memUsed >= r.drop,
@@ -91,14 +100,15 @@ export class Watcher {
         id,
       )
     }
-    const missing = prev?.gpus.filter((g) => !s.gpus.some((p) => p.index === g.index)) || []
-    for (const g of missing) {
-      this.since.clear()
-      check('missing' + g.index, true, 0, '设备从采样中消失', 'Device missing in sample', g.index)
+    let continuous = before.size === now.size && now.size > 0
+    for (const [key, g] of before) {
+      if (now.has(key)) continue
+      continuous = false
+      for (const timer of this.since.keys()) if (timer.startsWith(key)) this.since.delete(timer)
+      check('missing' + g.index, true, 0, '原设备从采样中消失', 'Device missing in sample', g.index)
     }
     if (
-      !missing.length &&
-      s.gpus.length &&
+      continuous &&
       r.pid &&
       prev?.processes?.some((p) => p.pid === r.pid) &&
       s.processes &&

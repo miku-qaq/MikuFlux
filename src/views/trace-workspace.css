@@ -1,0 +1,153 @@
+.vx-trace .training-start {
+  display: flex;
+  flex-direction: column;
+  margin: auto;
+  max-width: 1040px;
+  height: calc(100% - 50px);
+  min-height: 345px;
+  justify-content: center;
+  gap: 22px;
+}
+.vx-trace .training-start .vx-drop {
+  height: clamp(205px, 40vh, 375px);
+  min-height: 190px;
+  line-height: 1.55;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--teal) 4%, transparent), transparent 65%);
+}
+.training-run {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 20px 6px;
+}
+.training-run > svg {
+  flex: none;
+  color: var(--teal);
+}
+.training-run > div {
+  flex: 1;
+}
+.training-run strong {
+  font-size: 15px;
+  font-weight: 560;
+}
+.training-run p {
+  color: var(--muted);
+  line-height: 1.7;
+  margin: 6px 0 4px;
+}
+.training-run small {
+  font-size: 11px;
+  color: var(--dim);
+}
+.vx-trace .vx-btn.local-train {
+  background: var(--active-bg);
+  border-color: color-mix(in srgb, var(--teal) 34%, transparent);
+  color: var(--teal);
+  font-weight: 550;
+}
+.training-run .vx-btn.local-train {
+  min-height: 38px;
+  padding: 0 17px;
+}
+.vx-trace .vx-btn.local-train:hover {
+  background: color-mix(in srgb, var(--teal) 18%, var(--bg));
+}
+.trace-loss,
+.trace-loss strong,
+.trace-loss span,
+.trace-files summary {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+.trace-loss {
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 12px;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+.trace-loss span:first-child {
+  margin-right: auto;
+}
+.trace-loss b {
+  font: 500 12px var(--mono);
+  color: var(--text);
+}
+.trace-loss strong {
+  color: var(--teal);
+  font-weight: 550;
+}
+.trace-files {
+  margin: 2px 0 14px;
+}
+.trace-files summary {
+  cursor: pointer;
+  list-style: none;
+  color: var(--teal);
+}
+.trace-files summary::-webkit-details-marker {
+  display: none;
+}
+.trace-files[open] summary svg {
+  transform: rotate(90deg);
+}
+.trace-files summary span {
+  color: var(--muted);
+}
+.trace-files .vx-scroll {
+  max-height: 180px;
+  margin-top: 12px;
+}
+.trace-files .vx-table button {
+  color: var(--teal);
+}
+.trace-files .vx-table tr[data-selected='true'] {
+  background: var(--active-bg);
+}
+.vx-trace .vx-source {
+  max-width: 100%;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.vx-trace .vx-source span,
+.vx-trace .vx-source select {
+  max-width: min(510px, 65cqw);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.vx-trace .tp-root {
+  margin-top: 12px;
+  padding-top: 12px;
+}
+.vx-trace .tp-controls {
+  margin-bottom: 12px;
+}
+.vx-trace .tp-steps {
+  margin: 10px 0;
+  padding: 8px 12px;
+}
+.vx-trace .tp-map {
+  margin-block: 8px 15px;
+}
+.vx-trace .tp-path .tp-phase {
+  min-width: 175px;
+}
+@container (max-width:760px) {
+  .training-run {
+    flex-wrap: wrap;
+    padding: 5px;
+    gap: 12px;
+  }
+  .training-run > svg {
+    display: none;
+  }
+  .training-run > div {
+    min-width: 100%;
+  }
+  .trace-loss span:first-child {
+    width: 100%;
+  }
+}

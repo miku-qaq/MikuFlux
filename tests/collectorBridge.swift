@@ -100,6 +100,22 @@ private final class Log {
         precondition(verifiedRows.allSatisfy { $0["threads"] == nil })
         print("✓ Framework hint allow-list and legacy or invalid process fields")
 
+        let invalidMetrics = #"MF1 {"ts":10,"source":"NVML + nvidia-smi","note":"Partial GPU query.","gpus":[{"index":0,"name":"legacy","vendor":"NVIDIA","util":4294967295,"memUtil":101,"memUsed":99,"memTotal":8,"rx":-1,"tx":0,"powerLimit":0},{"index":2,"name":"fixture","vendor":"NVIDIA","util":100,"memUsed":0,"memTotal":32}],"processes":null,"system":{"cpu":-1,"cores":8,"swapTotal":0,"swapUsed":0}}"#
+        let partial = ProbeWire.sample(Data(invalidMetrics.utf8), host: "sample", interval: 1, now: 10)!
+        let inventory = partial["gpus"] as! [Object]
+        precondition(inventory.count == 2 && partial["processes"] is NSNull)
+        precondition(partial["note"] as? String == "Partial GPU query.")
+        precondition(partial["source"] as? String == "NVML + nvidia-smi")
+        for key in ["util", "memUtil", "memUsed", "rx", "powerLimit"] {
+            precondition(inventory[0][key] is NSNull)
+        }
+        precondition(inventory[0]["tx"] as? Int == 0 && inventory[1]["util"] as? Int == 100)
+        let system = partial["system"] as! Object
+        precondition(system["cpu"] is NSNull && system["swapTotal"] as? Int == 0)
+        let noCards = #"MF1 {"ts":11,"source":"nvidia-smi","gpus":[],"processes":[]}"#
+        precondition(ProbeWire.sample(Data(noCards.utf8), host: "sample", interval: 1, now: 11)?["processes"] is NSNull)
+        print("✓ Partial inventory, impossible telemetry, sensor sentinels and valid zeros")
+
         var clock = ProbeClock()
         precondition(clock.accepts(remote: 12000, now: 1000, interval: 1))
         precondition(clock.accepts(remote: 13000, now: 2000, interval: 1))

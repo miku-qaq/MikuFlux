@@ -35,7 +35,7 @@
 
 - [Collector.swift](../native/Collector.swift) 管理连接、白名单、超时和错误分类。[probe.py](../native/probe.py) 包含 DeviceProvider、NvidiaProvider、AscendProvider 和低频 SystemProvider。扩展新设备时先保存去标识化样例，写解析测试，给实际有数据的指标赋值，再更新 Swift 字段校验与 [types.ts](../src/types.ts)。能力由有效字段、设备类型、来源和探针说明体现，未提供动态能力注册 API。
 - [Store.swift](../native/Store.swift) 按主机和本地时间建复合主键，主机切换后不混合旧请求。读历史时以约 768 KiB 为批次返回，前端合并去重。保留上限以 SQLite 活跃数据页计算，每隔约 15 秒在写入时或设置变化时清理。WAL 和待回收的空闲页会让磁盘占用暂时超过上限。数据库不加密，依赖本机账户和文件权限。
-- [useSources.ts](../src/useSources.ts) 维护模拟与真实两份状态。模拟数据按时钟与场景生成，只有真实连接的有效样本进入 [alerts.ts](../src/alerts.ts)。告警记录限本次会话最近 300 条。改变采样间隔会重建相应连接，采样可能产生空档。
+- [useSources.ts](../src/useSources.ts) 维护模拟与真实两份状态。模拟数据按时钟与场景生成，只有真实连接的有效样本进入 [alerts.ts](../src/alerts.ts)。告警记录限本次会话最近 300 条。改变采样间隔会重建相应连接，采样可能产生空档。连续性检查会排除时间倒退、采样间隔过长和设备标识变更。单卡消失只清除该卡的持续计时，设备清单有变动时不推断进程离开。
 - 历史视窗内存随设备、进程数和时长增长。大范围查看时优先减小窗口。图表绘制前按时间桶保留极值，导出仍取原始样本。当前详细时间线选择最近 1 分钟至 24 小时，即使保留期更长，尚未提供任意日期查询。
 
 ## 界面和渲染
@@ -45,6 +45,12 @@
 - [Timeline.tsx](../src/Timeline.tsx) 和 [waveform.ts](../src/waveform.ts) 处理指针、播放速度、导出和折线。不同设备或不同计数器不跨边界连线。[Inspector.tsx](../src/Inspector.tsx) 根据集群、主机、设备、链路呈现数据。
 - [twin/](../src/twin/) 内的 engine 管理 WebGL 生命周期，model 组织设备、链路与拾取。修改着色器时检查低亮、缺测、满载、聚焦和后台恢复，运行资源回归测试。不要根据相邻卡利用率生成通信。
 - [views/](../src/views/) 包含按需加载的监控、进程和离线追踪。离线事件不进入 SSH 状态和采样数据库。添加 Trace 格式时将原始事件转换为已有 Span 结构，保留时间基准、设备、rank、stream 和原始名称，详见[分析说明](analysis.md)。
+
+## 本机训练与多文件分析
+
+[Training.swift](../native/Training.swift) 实现固定规模的字符预测训练。点击后 `trainLocal` 消息触发一次异步计算，界面按请求编号接收结果。没有远程执行或任意脚本入口。修改算子或求导实现后运行 `bash tests/training.sh`，核对逐参数中心差分、训练损失和显式事件边界。
+
+[TraceWorkspace.tsx](../src/views/TraceWorkspace.tsx) 管理文件批次及当前视图，通过 [traceWorker.ts](../src/views/traceWorker.ts) 解析数据。每份文件独立保存有效事件与时间原点。训练、导入共享 [traceParser.ts](../src/views/traceParser.ts) 和 [traceGroups.ts](../src/twin/traceGroups.ts)。离开页面会释放 WebGL 上下文，当前记录保留在内存中，直到移除或替换。
 
 ## 建议的后续工作
 

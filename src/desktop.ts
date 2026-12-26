@@ -1,6 +1,14 @@
 import type { Host, Sample } from './types'
 import { csv } from './model'
+export interface TrainingResult {
+  parameters: number
+  width: number
+  tokens: number
+  losses: number[]
+  traceEvents: unknown[]
+}
 export type Event =
+  | { type: 'training'; id: number; result: TrainingResult }
   | { type: 'recent'; host: string; ts: number }
   | { type: 'aliases'; aliases: string[] }
   | { type: 'status'; host: string; status: Host['status']; error?: string; retrying?: boolean }

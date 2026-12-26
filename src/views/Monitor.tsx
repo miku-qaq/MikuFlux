@@ -1,16 +1,20 @@
 import { useState } from 'react'
 import { ChartSpline, LayoutGrid, Table2 } from 'lucide-react'
 import type { GPU, Lang, Num, Sample, ViewProps } from '../types'
-import { display } from './metrics'
+import { calendarDay, display } from './metrics'
 import { Device, Empty, Source } from './shared'
 import Chart from './Chart'
 
-type Props = ViewProps & { range?: number; onRange?: (seconds: number) => void }
+type Props = ViewProps & {
+  range?: number
+  onRange?: (seconds: number) => void
+  onSeek?: (ts: number) => void
+}
 type View = 'table' | 'cards' | 'chart'
 const modes = [
   ['table', Table2, '表格', 'Table'],
   ['cards', LayoutGrid, '详情', 'Details'],
-  ['chart', ChartSpline, '曲线', 'Charts'],
+  ['chart', ChartSpline, '曲线对比', 'Compare'],
 ] as const
 
 function Meter({ value, total = 100, memory = false }: { value: Num; total?: Num; memory?: boolean }) {
@@ -220,21 +224,24 @@ export default function Monitor(props: Props) {
             </button>
           ))}
         </div>
-        <Source sample={sample} />
+        <div className="vx-source">
+          <time>{calendarDay(sample.ts)}</time>
+          <Source sample={sample} />
+        </div>
       </div>
       {mode === 'table' && <DeviceTable {...props} sample={sample} />}
       {mode === 'cards' && <Details {...props} sample={sample} />}
-      {mode !== 'cards' && (
-        <Chart
-          key={sample.host}
-          lang={lang}
-          sample={sample}
-          history={history}
-          expanded={mode === 'chart'}
-          range={range}
-          onRange={onRange}
-        />
-      )}
+      <Chart
+        key={sample.host}
+        lang={lang}
+        sample={sample}
+        history={history}
+        expanded={mode === 'chart'}
+        inactive={mode === 'cards'}
+        range={range}
+        onRange={onRange}
+        onSeek={props.onSeek}
+      />
     </section>
   )
 }

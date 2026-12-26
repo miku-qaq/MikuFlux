@@ -37,6 +37,19 @@ class NvidiaTests(unittest.TestCase):
         self.assertIsNone(g['memUtil'])
         self.assertEqual(probe.parse_gpu("Warning: failed to find device", probe.BASE), [])
 
+    def test_dmon_column_order_and_nvlink_units(self):
+        text = "\x1b[4m# gpu txpci rxpci\x1b[0m\n# Idx MB/s MB/s\n0 213 91\n1 0 -"
+        self.assertEqual(probe.parse_dmon(text), {0: (91, 213), 1: (None, 0)})
+        self.assertEqual(probe.parse_dmon("# gpu rxpci txpci\n# Idx KiB/s GB/s\n2 1000 0.5"), {2: (1.024, 500)})
+        self.assertEqual(probe.parse_dmon("# gpu rxpci txpci\n# Idx Mb/s ?\n2 8 0"), {2: (None, None)})
+        self.assertEqual(probe.parse_dmon("# gpu sm mem\n0 91 24"), {})
+        self.assertEqual(probe.parse_dmon("0 1 2 3"), {})
+        counters = probe.parse_nvlink(
+            "GPU 1: fixture\nLink 0: Data Rx: 1,234 KiB, Data Tx: 3 KiB\n"
+            "Link 1: Data Tx: 19 KiB/s\nLink 2: Data Tx: 1,2 KiB\n"
+            "GPU unavailable\nLink 5: Data Tx: 32 KiB")
+        self.assertEqual(counters, {(1, "rx"): {0: 1234}, (1, "tx"): {0: 3}})
+
     def test_unsupported_never_becomes_zero(self):
         values = [None, "", "N/A", "NaN", None, "inf", "[Not Supported]", 2**64 - 1, -1, "-"]
         self.assertTrue(all(probe.number(x) is None for x in values))
@@ -141,6 +154,230 @@ class NvidiaTests(unittest.TestCase):
             else:
                 self.assertNotIn("forward", links[0])
                 self.assertNotIn("reverse", links[0])
+
+    def test_no_stale_link_on_source_change_or_long_gap(self):
+        devices = [probe.device(i, "fixture", "NVIDIA") for i in range(2)]
+        for i, gpu in enumerate(devices):
+            gpu["bus"] = "0000:0%d:00.0" % (i + 1)
+        link = {"from": 0, "to": 1, "kind": "NV1"}
+        mapping = Record(remote_bus=lambda i, _: devices[1 - i]["bus"])
+        meter = probe.NVLink()
+
+        def measure(now, mapper):
+            counters = {(i, "tx"): {0: now * (i + 1) * 1000} for i in range(2)}
+            meter.update(devices, [link], mapper, now, counters)
+
+        measure(1, mapping)
+        measure(2, mapping)
+        self.assertEqual(link["forward"], 1.024)
+        measure(3, None)
+        self.assertEqual(devices[0]["nvTx"], 1.024)
+        self.assertNotIn("forward", link)
+        measure(4, mapping)
+        self.assertNotIn("forward", link)
+        measure(5, mapping)
+        self.assertEqual(link["reverse"], 2.048)
+        measure(45, mapping)
+        self.assertIsNone(devices[0]["nvTx"])
+        self.assertIsNone(link.get("forward"))
+
+
+class InventoryTests(unittest.TestCase):
+    """The old NVML fixture lacks optional clock, temperature and ECC constants."""
+    class Binding:
+        NVMLError = OSError
+
+        def nvmlInit(self): pass
+        def nvmlDeviceGetCount(self): return 2
+
+        def nvmlDeviceGetHandleByIndex(self, index):
+            if index == 1:
+                raise OSError("fixture handle lost")
+            return "fixture"
+
+        def nvmlDeviceGetName(self, handle): return b"fixture"
+        def nvmlDeviceGetUUID(self, handle): return b"GPU-first"
+        def nvmlDeviceGetPciInfo(self, handle): return Record(busId=b"0000:01:00.0")
+        def nvmlDeviceGetMemoryInfo(self, handle): return Record(used=0, total=32 * probe.MIB)
+        def nvmlDeviceGetUtilizationRates(self, handle): return Record(gpu=0, memory=0)
+        def nvmlDeviceGetComputeRunningProcesses(self, handle): return []
+
+    first = "0, fixture, GPU-first, 92, 12, 32, 52, 00000000:01:00.0"
+    second = "1, fixture, GPU-second, 80, 18, 32, 50, 00000000:02:00.0"
+
+    def native(self):
+        with patch.dict(sys.modules, pynvml=self.Binding()):
+            return probe.NvidiaProvider(True, probe.NVML())
+
+    def fixture(self, *args):
+        if args[1] == "--query-gpu=" + probe.BASE:
+            return self.first + "\n" + self.second
+        if args[1].startswith("--query-compute-apps="):
+            return "GPU-second, 99999999, 16, train"
+        if args[1] == "topo":
+            return TOPO
+        return None
+
+    def test_partial_handle_recovered_without_overwriting_valid_zero(self):
+        provider = self.native()
+        with patch.object(probe, "run", side_effect=self.fixture):
+            cards, procs, links = provider.sample()
+        self.assertEqual([c["index"] for c in cards], [0, 1])
+        self.assertEqual((cards[0]["util"], cards[0]["memUsed"], cards[0]["temp"]), (0, 0, 52))
+        self.assertEqual((cards[1]["uuid"], cards[1]["util"]), ("GPU-second", 80))
+        self.assertEqual(procs[0]["gpu"], 1)
+        self.assertEqual(links, [{"from": 0, "to": 1, "kind": "NV2"}])
+        self.assertEqual(provider.source, "NVML + nvidia-smi")
+        self.assertIsNone(provider.note)
+        self.assertIsNone(provider.nvml.remote_bus(1, 0))
+
+    def test_unrecoverable_partial_and_old_binding(self):
+        provider = self.native()
+        with patch.object(probe, "run", return_value=None):
+            cards, procs, _ = provider.sample()
+        self.assertEqual(len(cards), 1)
+        self.assertIsNone(cards[0]["ecc"])
+        self.assertIsNone(cards[0]["temp"])
+        self.assertEqual(cards[0]["util"], 0)
+        self.assertIsNone(procs)
+        self.assertIn("1 of 2", provider.note)
+        self.assertEqual(provider.source, "NVML")
+
+    def test_conflicting_uuids_or_moved_card_reject_supplement(self):
+        for bad in (self.first.replace("GPU-first", "GPU-changed"),
+                    self.second.replace("GPU-second", "GPU-first")):
+            provider = self.native()
+            with patch.object(probe, "run", side_effect=lambda *a: bad if a[1] == "--query-gpu=" + probe.BASE else None):
+                cards, procs, links = provider.sample()
+            self.assertEqual([c["uuid"] for c in cards], ["GPU-first"])
+            self.assertIsNone(procs)
+            self.assertEqual(links, [])
+            self.assertIn("Conflicting", provider.note)
+
+    def test_no_merge_without_shared_identity(self):
+        healthy = probe.parse_gpu(self.first, probe.BASE)[0]
+        unavailable = dict(healthy, util=None, memUsed=None, bus=None)
+        other = dict(healthy, uuid=None)
+        self.assertEqual(probe.join_inventory([unavailable], [other]), ([unavailable], False, True))
+        unavailable["uuid"] = None
+        self.assertEqual(probe.join_inventory([unavailable], [healthy]), ([healthy], True, False))
+
+    def test_binding_exception_retries_after_cooldown(self):
+        provider = self.native()
+        provider.nvml.n.nvmlDeviceGetCount = lambda: 1
+        with patch.object(probe, "run", side_effect=self.fixture), \
+             patch.object(probe.time, "monotonic", return_value=50) as clock:
+            with patch.object(provider.nvml, "sample", side_effect=RuntimeError) as observe:
+                self.assertEqual(len(provider.sample()[0]), 2)
+                clock.return_value = 70
+                self.assertEqual(len(provider.sample()[0]), 2)
+                self.assertEqual(observe.call_count, 1)
+                self.assertEqual(provider.source, "nvidia-smi")
+            clock.return_value = 81
+            cards, _, _ = provider.sample()
+            self.assertEqual([c["util"] for c in cards], [0, 80])
+            self.assertEqual(provider.source, "NVML + nvidia-smi")
+
+    def test_soft_sensor_failure_and_recovery(self):
+        provider = self.native()
+        driver = provider.nvml.n
+        driver.nvmlDeviceGetCount = lambda: 1
+        driver.nvmlDeviceGetMemoryInfo = lambda h: None
+        driver.nvmlDeviceGetUtilizationRates = lambda h: Record(gpu=4294967295, memory=101)
+        with patch.object(probe, "run", return_value=None):
+            cards, procs, _ = provider.sample()
+        self.assertIsNone(cards[0]["util"])
+        self.assertIsNone(cards[0]["memUtil"])
+        self.assertIsNone(procs)
+        self.assertIn("unavailable", provider.note)
+        with patch.object(probe, "run", side_effect=self.fixture):
+            cards, procs, _ = provider.sample()
+        self.assertEqual(cards[0]["util"], 92)
+        self.assertIsNone(provider.note)
+
+    def test_legacy_fields_and_cached_query_failure(self):
+        provider = probe.NvidiaProvider(True, None)
+        provider.query, provider.next_probe = probe.QUERIES[0], float("inf")
+
+        def legacy(*args):
+            if args[1] == "--query-gpu=" + probe.POWER:
+                return self.first + ", 25, 133, 240"
+            if args[1] == "--query-compute-apps=gpu_uuid,pid,used_memory,process_name":
+                return "GPU-first,99999999,12,train"
+
+        with patch.object(probe, "run", side_effect=legacy):
+            cards, procs, _ = provider.sample()
+        self.assertEqual(provider.query, probe.POWER)
+        self.assertEqual((cards[0]["power"], cards[0]["powerLimit"]), (133, 240))
+        self.assertIsNone(cards[0]["clock"])
+        self.assertEqual(procs[0]["memory"], 12)
+        self.assertEqual(provider.process_query, 1)
+
+    def test_nonzero_exit_and_empty_process_query(self):
+        result = Record(returncode=3, stdout=(self.first + "\n").encode())
+        with patch.object(probe.subprocess, "run", return_value=result):
+            raw = probe.run("nvidia-smi", "--query-gpu=" + probe.BASE, probe.CSV)
+            self.assertIsInstance(raw, probe.PartialInventory)
+            self.assertIsNone(probe.run("nvidia-smi", "--query-compute-apps=pid", probe.CSV))
+        provider = probe.NvidiaProvider(True, None)
+
+        def partial(*args):
+            if args[1] == "--query-gpu=" + probe.BASE:
+                return raw
+            if args[1].startswith("--query-compute-apps="):
+                return ""
+
+        with patch.object(probe, "run", side_effect=partial):
+            cards, procs, _ = provider.sample()
+        self.assertEqual(len(cards), 1)
+        self.assertIsNone(procs)
+        self.assertIn("Partial", provider.note)
+
+    def test_card_disappearance_and_recovery(self):
+        provider = probe.NvidiaProvider(True, None)
+        with patch.object(probe, "run", side_effect=self.fixture):
+            self.assertEqual(len(provider.sample()[0]), 2)
+        with patch.object(probe, "run", side_effect=lambda *a: self.first if a[1] == "--query-gpu=" + probe.BASE else ""):
+            cards, procs, links = provider.sample()
+        self.assertEqual([g["index"] for g in cards], [0])
+        self.assertIsNone(procs)
+        self.assertEqual(links, [])
+        self.assertIn("missing", provider.note)
+        with patch.object(probe, "run", side_effect=self.fixture):
+            self.assertEqual(len(provider.sample()[0]), 2)
+        self.assertIsNone(provider.note)
+
+    def test_cli_timeout_does_not_multiply_by_field_variants(self):
+        provider = probe.NvidiaProvider(True, None)
+        with patch.object(probe.time, "monotonic", side_effect=[0, 0, 3.1]), \
+             patch.object(probe, "run", return_value=None) as command:
+            self.assertEqual(provider.cli_devices(0), ([], False))
+            self.assertEqual(command.call_count, 1)
+
+    def test_process_only_fallback_and_dmon_provenance(self):
+        provider = self.native()
+        driver = provider.nvml.n
+        driver.nvmlDeviceGetCount = lambda: 1
+        driver.nvmlDeviceGetComputeRunningProcesses = lambda h: None
+        driver.NVML_PCIE_UTIL_RX_BYTES = 1
+        driver.nvmlDeviceGetPcieThroughput = lambda h, _: 1000
+
+        def legacy(*args):
+            if args[1] == "--query-compute-apps=gpu_uuid,pid,process_name":
+                return "GPU-first,99999999,worker"
+            if args[1] == "dmon":
+                return "0 9999 -"
+
+        with patch.object(probe, "run", side_effect=legacy):
+            cards, procs, _ = provider.sample()
+        self.assertEqual((cards[0]["rx"], cards[0]["tx"]), (1, None))
+        self.assertEqual(provider.source, "NVML + nvidia-smi")
+        self.assertEqual(procs[0]["gpu"], 0)
+        self.assertIsNone(procs[0]["memory"])
+        with patch.object(probe.time, "monotonic", return_value=provider.next_process_probe), \
+             patch.object(probe, "run", return_value="GPU-first,99999999,24,worker"):
+            self.assertEqual(provider.cli_processes(cards)[0]["memory"], 24)
+        self.assertEqual(provider.process_query, 0)
 
 
 NPU = """

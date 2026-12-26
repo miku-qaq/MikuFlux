@@ -111,3 +111,34 @@ test('timeline breaks transmission paths across missing timestamps and counter c
   assert.equal(util.split('M').length - 1, 2)
   assert.equal(tx.split('M').length - 1, 4)
 })
+test('only compare continuous samples of the same devices for PID and memory changes', () => {
+  for (const change of ['replacement', 'missing', 'late', 'reordered']) {
+    const w = new Watcher()
+    const rules = { ...defaults, pid: 18103 }
+    w.sample(fixture(), rules)
+    const s = fixture(change === 'late' ? 2000 : change === 'reordered' ? -500 : 1000)
+    s.processes = []
+    s.gpus[0].memUsed = 0
+    if (change === 'replacement') s.gpus[0].uuid = 'replacement'
+    if (change === 'missing') s.gpus.shift()
+    const alarms = w.sample(s, rules)
+    assert.ok(!alarms.some((a) => a.en.includes('PID') || a.en === 'Memory released'), change)
+  }
+})
+test('losing one card retains thermal timers for the other three, missing fleet alerts use hold time', () => {
+  const w = new Watcher()
+  const rules = { ...defaults, temp: 30, hold: 2 }
+  w.sample(fixture(), rules)
+  const fewer = fixture(1000)
+  fewer.gpus.pop()
+  w.sample(fewer, rules)
+  const high = w.sample({ ...fewer, ts: epoch + 2000 }, rules)
+  assert.deepEqual(
+    high.map((a) => a.gpu),
+    [0, 1, 2],
+  )
+  for (const offset of [3000, 4000, 5000, 6000]) {
+    const alarms = w.sample({ ...fixture(offset), gpus: [], processes: null }, rules)
+    assert.equal(alarms.filter((a) => a.en === 'No devices reported').length, offset === 5000 ? 1 : 0)
+  }
+})

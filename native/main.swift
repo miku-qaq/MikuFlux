@@ -54,10 +54,12 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
   private let storage = DispatchQueue(label: "MikuFlux.history", qos: .utility)
   private var db: Store?
   private var historyRequest: Progress?
+  private var trainingActive = false
   private var current = "MikuFlux"
   private var lang = "zh"
   private var appearanceMode =
-    AppearanceMode(rawValue: UserDefaults.standard.string(forKey: AppearanceMode.key) ?? "") ?? .system
+    AppearanceMode(rawValue: UserDefaults.standard.string(forKey: AppearanceMode.key) ?? "")
+    ?? .system
   private var systemAppearance: String?
   private var appearanceObserver: NSKeyValueObservation?
   private var appearanceBootstrap: WKUserScript?
@@ -107,12 +109,14 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
   }
   private func updateAppearance() {
     // Always read the app's appearance, even while the window has an explicit override.
-    let system = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    let system =
+      NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
       ? "dark" : "light"
     let previous = systemAppearance
     systemAppearance = system
     let dark = appearanceMode == .dark || (appearanceMode == .system && system == "dark")
-    let fill = dark
+    let fill =
+      dark
       ? NSColor(srgbRed: 11 / 255, green: 14 / 255, blue: 18 / 255, alpha: 1)
       : NSColor(srgbRed: 245 / 255, green: 247 / 255, blue: 249 / 255, alpha: 1)
     window.appearance = appearanceMode.override
@@ -128,7 +132,8 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
     guard source != appearanceBootstrap?.source else { return }
     let controller = web.configuration.userContentController
     let others = controller.userScripts.filter { $0.source != appearanceBootstrap?.source }
-    let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    let script = WKUserScript(
+      source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     controller.removeAllUserScripts()
     controller.addUserScript(script)
     for other in others { controller.addUserScript(other) }
@@ -297,6 +302,17 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
     switch type {
     case "ready":
       send(["type": "aliases", "aliases": collector.aliases()])
+    case "trainLocal":
+      // A fixed-size, opt-in run. No user code or remote commands.
+      guard !trainingActive, let request = data["id"] as? Int else { return }
+      trainingActive = true
+      DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let result = LocalTraining().run()
+        DispatchQueue.main.async { [weak self] in
+          self?.trainingActive = false
+          self?.send(["type": "training", "id": request, "result": result])
+        }
+      }
     case "recent":
       let aliases = collector.aliases()
       let now = Int(Date().timeIntervalSince1970 * 1000)
@@ -374,9 +390,11 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
       let panel = NSSavePanel()
       panel.appearanceSource = window
       panel.nameFieldStringValue =
-        "MikuFlux-" + (data["demo"] as? Bool == true ? "DEMO-" : "")
-        + String(Int(Date().timeIntervalSince1970))
-        + (data["format"] as? String == "csv" ? ".csv" : ".json")
+        data["training"] as? Bool == true
+        ? "MikuFlux-CPU.trace.json"
+        : "MikuFlux-" + (data["demo"] as? Bool == true ? "DEMO-" : "")
+          + String(Int(Date().timeIntervalSince1970))
+          + (data["format"] as? String == "csv" ? ".csv" : ".json")
       panel.beginSheetModal(for: window) { result in
         if result == .OK, let url = panel.url {
           do { try text.write(to: url, atomically: true, encoding: .utf8) } catch {

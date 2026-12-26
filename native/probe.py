@@ -20,6 +20,10 @@ def timestamp():
     return int(time.time() * 1000)
 
 
+class PartialInventory(str):
+    """A failed GPU query can still return measurements for healthy peers."""
+
+
 def run(*args):
     """All commands are fixed in this file. No shell or inherited input."""
     try:
@@ -28,6 +32,8 @@ def run(*args):
                                 env=dict(os.environ, LC_ALL="C"))
         if result.returncode == 0:
             return result.stdout.decode("utf-8", "replace")
+        if len(args) > 1 and args[1].startswith("--query-gpu=") and result.stdout:
+            return PartialInventory(result.stdout.decode("utf-8", "replace"))
     except (OSError, subprocess.TimeoutExpired):
         pass
     return None
@@ -45,12 +51,15 @@ def label(value):
     if isinstance(value, bytes):
         value = value.decode("utf-8", "replace")
     if not isinstance(value, str) or value.strip().lower() in (
-            "", "n/a", "na", "[n/a]", "[not supported]", "[not found]", "unknown", "-", "not supported"):
+            "", "n/a", "na", "[n/a]", "[not supported]", "[not found]", "unknown", "-", "not supported",
+            "[unknown error]", "[insufficient permissions]", "[gpu is lost]"):
         return None
     return value.strip()[:256]
 
 
 def number(value, divisor=1):
+    if isinstance(value, bool):
+        return None
     try:
         n = float(value)
         if math.isfinite(n) and 0 <= n < 2 ** 63:
@@ -58,6 +67,11 @@ def number(value, divisor=1):
     except (TypeError, ValueError, OverflowError):
         pass
     return None
+
+
+def percent(value):
+    n = number(value)
+    return n if n is not None and n <= 100 else None
 
 
 def value_at(words, index):
@@ -173,7 +187,7 @@ def device(index, name, vendor):
 
 def rates(before, after, dt, factor=1):
     """Reject resets and changes in counter membership, including partial reads."""
-    if not before or not after or set(before) != set(after) or dt <= 0:
+    if not before or not after or set(before) != set(after) or not math.isfinite(dt) or dt <= 0:
         return None
     deltas = [after[k] - before[k] for k in before]
     if min(deltas) < 0:
@@ -269,10 +283,30 @@ def parse_topology(text):
 
 def parse_dmon(text):
     output = {}
-    for line in (text or "").splitlines():
-        fields = line.split()
-        if len(fields) == 3 and fields[0].isdigit():
-            output[int(fields[0])] = number(fields[1]), number(fields[2])
+    columns = (0, 1, 2)
+    width = 3
+    scales = (1, 1)
+    units = {"KB/s": 0.001, "MB/s": 1, "GB/s": 1000,
+             "KiB/s": 1024 / 1e6, "MiB/s": MIB / 1e6, "GiB/s": GIB / 1e6}
+    for line in re.sub(r"\x1b\[[0-9;]*m", "", text or "").splitlines():
+        raw = line.strip().lstrip("#").split()
+        fields = [field.lower() for field in raw]
+        if "gpu" in fields:
+            # A header controls order. Don't relabel unrelated numeric columns
+            # as PCIe, even if there happen to be exactly three of them.
+            if "rxpci" not in fields or "txpci" not in fields:
+                return {}
+            columns = tuple(fields.index(key) for key in ("gpu", "rxpci", "txpci"))
+            width = len(fields)
+            scales = (1, 1)
+        elif len(fields) == width and fields[columns[0]] in ("idx", "id"):
+            scales = tuple(units.get(raw[i]) for i in columns[1:])
+        elif len(fields) == width and fields[columns[0]].isdigit():
+            pair = []
+            for index, scale in zip(columns[1:], scales):
+                value = number(raw[index])
+                pair.append(round(value * scale, 4) if value is not None and scale else None)
+            output[int(fields[columns[0]])] = tuple(pair)
     return output
 
 
@@ -283,11 +317,15 @@ def parse_nvlink(text):
         if gpu:
             index = int(gpu.group(1))
             continue
-        field = re.match(r"\s*Link\s+(\d+)\s*:\s*Data\s+(Tx|Rx):\s*([\d,]+)\s+KiB\b", line, re.I)
-        if field and index is not None:
-            value = field.group(3).replace(",", "")
-            if value:
-                counters.setdefault((index, field.group(2).lower()), {})[int(field.group(1))] = int(value)
+        if line.lstrip().startswith("GPU"):
+            index = None
+        lane = re.match(r"\s*Link\s+(\d+)\s*:", line, re.I)
+        if lane and index is not None:
+            # Match cumulative payload only. Never differentiate an existing rate.
+            pattern = r"\bData\s+(Tx|Rx):\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\s+KiB(?=\s*(?:$|,|Data\b))"
+            for field in re.finditer(pattern, line, re.I):
+                value = int(field.group(2).replace(",", ""))
+                counters.setdefault((index, field.group(1).lower()), {})[int(lane.group(1))] = value
     return counters
 
 
@@ -307,33 +345,40 @@ class NVLink:
 
     def update(self, devices, links, nvml, now, counters):
         elapsed = now - self.last if self.last is not None else 0
-        before = self.previous
+        # Configured intervals are at most 10 s. A suspended host must warm
+        # up again instead of presenting a long-window average as live traffic.
+        before = self.previous if 0 < elapsed <= 25 else {}
+        prior_remote, self.remote = self.remote, {}
         self.previous, self.last = counters, now
         by_bus = {pci_id(g["bus"]): g["index"] for g in devices if pci_id(g["bus"])}
+        endpoints = {link[k] for link in links if re.fullmatch(r"NV\d+", link["kind"]) for k in ("from", "to")}
         for gpu in devices:
             index = gpu["index"]
             for direction in ("rx", "tx"):
                 key = (index, direction)
                 gpu["nv" + direction.capitalize()] = rates(before.get(key), counters.get(key), elapsed, 1024)
-            if nvml:
+            if nvml and index in endpoints:
                 for lane in counters.get((index, "tx"), {}):
-                    key = (index, lane)
-                    if key not in self.remote:
-                        bus = pci_id(nvml.remote_bus(index, lane))
-                        self.remote[key] = by_bus.get(bus)
+                    bus = pci_id(nvml.remote_bus(index, lane))
+                    if bus in by_bus:
+                        self.remote[(index, lane)] = by_bus[bus]
         # Never infer a point-to-point rate from a topology row. Require both
         # endpoints' remote PCI IDs to agree, ruling out unmapped NVSwitch hops.
         for link in links:
+            link.pop("forward", None)
+            link.pop("reverse", None)
             if not re.fullmatch(r"NV\d+", link["kind"]):
                 continue
             count = int(link["kind"][2:])
             a, b = link["from"], link["to"]
-            def lanes(src, dest):
-                return [k for k in counters.get((src, "tx"), {}) if self.remote.get((src, k)) == dest]
-            if len(lanes(a, b)) != count or len(lanes(b, a)) != count:
+            def lanes(src, dest, mapping):
+                return {lane for (gpu, lane), peer in mapping.items() if gpu == src and peer == dest}
+            if any(len(lanes(src, dst, self.remote)) != count or
+                   lanes(src, dst, self.remote) != lanes(src, dst, prior_remote)
+                   for src, dst in ((a, b), (b, a))):
                 continue
             for src, dest, field in [(a, b, "forward"), (b, a, "reverse")]:
-                targets = lanes(src, dest)
+                targets = lanes(src, dest, self.remote)
                 old = before.get((src, "tx"), {})
                 new = counters.get((src, "tx"), {})
                 link[field] = rates({k: old[k] for k in targets if k in old},
@@ -370,12 +415,17 @@ class NVML:
             return None
 
     def remote_bus(self, index, lane):
-        info = self.call("DeviceGetNvLinkRemotePciInfo", self.handles[index], lane)
+        handle = self.handles.get(index)
+        if handle is None:
+            return None
+        info = self.call("DeviceGetNvLinkRemotePciInfo", handle, lane)
         return label(getattr(info, "busId", None))
 
     def sample(self):
         gpus, processes, complete = [], [], True
-        for index in range(self.call("DeviceGetCount") or 0):
+        self.handles.clear()
+        self.count = self.call("DeviceGetCount") or 0
+        for index in range(self.count):
             handle = self.call("DeviceGetHandleByIndex", index)
             if not handle:
                 complete = False
@@ -385,6 +435,12 @@ class NVML:
             def get(suffix, *args):
                 return self.call("DeviceGet" + suffix, handle, *args)
 
+            def optional(suffix, *constants):
+                # An older Python binding may lack one constant or entry point.
+                # Leave just that field unknown instead of losing all devices.
+                args = [getattr(self.n, key, None) for key in constants]
+                return get(suffix, *args) if None not in args else None
+
             gpu = device(index, label(get("Name")), "NVIDIA")
             memory = get("MemoryInfo")
             util = get("UtilizationRates")
@@ -392,29 +448,35 @@ class NVML:
             gpu.update(
                 uuid=label(get("UUID")), bus=label(getattr(get("PciInfo"), "busId", None)),
                 mig=("Enabled" if mig[0] else "Disabled") if mig else None,
-                util=number(getattr(util, "gpu", None)), memUtil=number(getattr(util, "memory", None)),
+                util=percent(getattr(util, "gpu", None)), memUtil=percent(getattr(util, "memory", None)),
                 memUsed=number(getattr(memory, "used", None), MIB), memTotal=number(getattr(memory, "total", None), MIB),
-                temp=number(get("Temperature", self.n.NVML_TEMPERATURE_GPU)),
+                temp=number(optional("Temperature", "NVML_TEMPERATURE_GPU")),
                 power=number(get("PowerUsage"), 1000), powerLimit=number(get("PowerManagementLimit"), 1000),
-                clock=number(get("ClockInfo", self.n.NVML_CLOCK_SM)), memClock=number(get("ClockInfo", self.n.NVML_CLOCK_MEM)),
+                clock=number(optional("ClockInfo", "NVML_CLOCK_SM")), memClock=number(optional("ClockInfo", "NVML_CLOCK_MEM")),
                 pcie=pcie(get("CurrPcieLinkGeneration"), get("CurrPcieLinkWidth")),
-                rx=number(get("PcieThroughput", self.n.NVML_PCIE_UTIL_RX_BYTES), 1000),
-                tx=number(get("PcieThroughput", self.n.NVML_PCIE_UTIL_TX_BYTES), 1000),
-                ecc=number(get("TotalEccErrors", self.n.NVML_MEMORY_ERROR_TYPE_UNCORRECTED, self.n.NVML_VOLATILE)))
+                rx=number(optional("PcieThroughput", "NVML_PCIE_UTIL_RX_BYTES"), 1000),
+                tx=number(optional("PcieThroughput", "NVML_PCIE_UTIL_TX_BYTES"), 1000),
+                ecc=number(optional("TotalEccErrors", "NVML_MEMORY_ERROR_TYPE_UNCORRECTED", "NVML_VOLATILE")))
             gpus.append(gpu)
             running = get("ComputeRunningProcesses")
             if running is None:
                 complete = False
             for p in running or []:
-                processes.append(process(index, int(p.pid), number(p.usedGpuMemory, MIB),
+                if not isinstance(getattr(p, "pid", None), int) or p.pid <= 0:
+                    complete = False
+                    continue
+                processes.append(process(index, int(p.pid), number(getattr(p, "usedGpuMemory", None), MIB),
                                          self.call("SystemGetProcessName", int(p.pid))))
         return gpus, processes if complete else None
 
 
 BASE = "index,name,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,pci.bus_id"
-COMMON = BASE + ",utilization.memory,power.draw,power.limit,clocks.sm,clocks.mem,pcie.link.gen.current,pcie.link.width.current"
+POWER = BASE + ",utilization.memory,power.draw,power.limit"
+CLOCKS = POWER + ",clocks.sm,clocks.mem"
+COMMON = CLOCKS + ",pcie.link.gen.current,pcie.link.width.current"
 FULL = COMMON + ",ecc.errors.uncorrected.volatile.total"
-QUERIES = [FULL + ",mig.mode.current", FULL, COMMON, BASE]
+QUERIES = [FULL + ",mig.mode.current", FULL, COMMON, CLOCKS, POWER, BASE]
+PROCESS_FIELDS = ("used_gpu_memory", "used_memory", None)
 CSV = "--format=csv,noheader,nounits"
 
 
@@ -422,6 +484,7 @@ def parse_gpu(text, query):
     gpus = []
     keys = query.split(",")
     for fields in csv.reader((text or "").splitlines(), skipinitialspace=True):
+        fields = [field.strip() for field in fields]
         if len(fields) != len(keys) or not fields[0].isdigit():
             continue
         values = dict(zip(keys, fields))
@@ -434,12 +497,12 @@ def parse_gpu(text, query):
                            ("power", "power.draw"), ("powerLimit", "power.limit"),
                            ("clock", "clocks.sm"), ("memClock", "clocks.mem"),
                            ("temp", "temperature.gpu"), ("ecc", "ecc.errors.uncorrected.volatile.total")]:
-            gpu[field] = number(values.get(raw))
+            gpu[field] = (percent if field in ("util", "memUtil") else number)(values.get(raw))
         gpus.append(gpu)
     return gpus
 
 
-def parse_processes(text, devices):
+def parse_processes(text, devices, has_memory=True):
     lookup = {g["uuid"]: g["index"] for g in devices if g["uuid"]}
     if text is None or len(lookup) != len(devices):
         return None
@@ -447,11 +510,56 @@ def parse_processes(text, devices):
     for row in csv.reader(text.splitlines(), skipinitialspace=True):
         if not row or (len(row) == 1 and not row[0].strip()):
             continue
-        if len(row) < 4 or row[0] not in lookup or not row[1].isdigit():
+        name_column = 3 if has_memory else 2
+        if (len(row) <= name_column or row[0] not in lookup or not row[1].isdigit()
+                or int(row[1]) <= 0):
             # In particular, never turn unmatched MIG process rows into idle.
             return None
-        processes.append(process(lookup[row[0]], int(row[1]), number(row[2]), ",".join(row[3:])))
+        memory = number(row[2]) if has_memory else None
+        processes.append(process(lookup[row[0]], int(row[1]), memory, ",".join(row[name_column:])))
     return processes
+
+
+def missing_metrics(gpu):
+    return gpu["util"] is None and gpu["memUsed"] is None
+
+
+def join_inventory(primary, extra):
+    """Supplement one observation only. Never join cards merely by their index."""
+    merged = {g["index"]: dict(g) for g in primary}
+    supplemented = False
+    for row in extra:
+        i = row["index"]
+        match = False
+        for j, gpu in merged.items():
+            pairs = ((row["uuid"], gpu["uuid"]), (pci_id(row["bus"]), pci_id(gpu["bus"])))
+            for left, right in pairs:
+                if left is None or right is None:
+                    continue
+                # Identity changed at one index, or the same GPU moved.
+                # Mixing these samples would misattribute processes and traffic.
+                if (left == right) != (i == j):
+                    return primary, False, True
+                match |= i == j
+        if i not in merged:
+            if not row["uuid"] and not pci_id(row["bus"]):
+                return primary, False, True
+            merged[i] = dict(row)
+            supplemented = True
+        elif match:
+            for field, value in row.items():
+                if merged[i][field] is None and value is not None:
+                    merged[i][field] = value
+                    supplemented = True
+        elif (missing_metrics(merged[i]) and not missing_metrics(row)
+              and not merged[i]["uuid"] and not pci_id(merged[i]["bus"])
+              and (row["uuid"] or pci_id(row["bus"]))):
+            # An unidentifiable, unreadable NVML row can be replaced wholesale.
+            merged[i] = dict(row)
+            supplemented = True
+        else:
+            return primary, False, True
+    return [merged[i] for i in sorted(merged)], supplemented, False
 
 
 class DeviceProvider:
@@ -473,44 +581,127 @@ class NvidiaProvider(DeviceProvider):
         self.source = "NVML" if nvml else "nvidia-smi"
         self.topology, self.nvlink, self.identity = [], NVLink(), None
         self.next_dmon, self.next_topology = 0, 0
+        self.next_nvml, self.next_probe = 0, 0
+        self.process_query, self.next_process_probe = 0, 0
+        self.previous = set()
 
-    def cli(self):
-        for query in [self.query] if self.query else QUERIES:
-            raw = run("nvidia-smi", "--query-gpu=" + query, CSV)
-            devices = parse_gpu(raw, query)
-            if devices:
-                self.query = query
+    def cli_devices(self, expected):
+        started = time.monotonic()
+        cached = [self.query] if self.query and started < self.next_probe else []
+        candidates = cached + [q for q in QUERIES if q not in cached]
+        best, complete = [], False
+        for query in candidates:
+            # A timeout is not an unsupported field. Don't incur six timeouts
+            # in a row, or SSH may reconnect before we report the outage.
+            if time.monotonic() - started >= 3:
                 break
-        if not devices:
-            return [], None
-        rows = run("nvidia-smi", "--query-compute-apps=gpu_uuid,pid,used_gpu_memory,process_name", CSV)
-        return devices, parse_processes(rows, devices)
+            if best and query != BASE:
+                continue
+            raw = run("nvidia-smi", "--query-gpu=" + query, CSV)
+            cards = parse_gpu(raw, query)
+            if not cards or len({g["index"] for g in cards}) != len(cards):
+                continue
+            ok = (not isinstance(raw, PartialInventory) and
+                  sum(bool(line.strip()) for line in raw.splitlines()) == len(cards))
+            if not best:
+                best, complete = cards, ok
+                if query != self.query or not cached:
+                    self.query, self.next_probe = query, started + 60
+            else:
+                best, _, conflict = join_inventory(best, cards)
+                complete = not conflict and ok and len(best) == len(cards)
+            if complete and len(best) >= expected:
+                break
+        return best, complete
 
-    def sample(self):
-        devices, processes = [], None
-        if self.nvml:
+    def cli_processes(self, devices):
+        started = time.monotonic()
+        cached = [self.process_query] if started < self.next_process_probe else []
+        for i in cached + [j for j in range(len(PROCESS_FIELDS)) if j not in cached]:
+            if time.monotonic() - started >= 3:
+                break
+            memory = PROCESS_FIELDS[i]
+            fields = ",".join(filter(None, ("gpu_uuid", "pid", memory, "process_name")))
+            rows = run("nvidia-smi", "--query-compute-apps=" + fields, CSV)
+            if rows is not None:
+                if i != self.process_query or not cached:
+                    self.process_query, self.next_process_probe = i, started + 60
+                return parse_processes(rows, devices, memory is not None)
+        return None
+
+    def inventory(self):
+        devices, processes, reported = [], None, 0
+        now = time.monotonic()
+        if self.nvml and now >= self.next_nvml:
             try:
                 devices, processes = self.nvml.sample()
-                self.source = "NVML"
+                reported = getattr(self.nvml, "count", len(devices))
             except Exception:
-                # Binding and driver versions vary. Fall back to the CLI.
-                self.close()
-        if not devices and self.smi:
-            devices, processes = self.cli()
-            self.source = "nvidia-smi"
+                # A binding/driver mismatch must not disable CLI collection.
+                # Keep the binding alive so transient errors can recover.
+                self.next_nvml = now + (30 if self.smi else 0)
+
+        native = bool(devices)
+        cli_used, conflict, complete = False, False, True
+        expected = max(reported, len(self.previous))
+        if self.smi and (not native or len(devices) < expected or any(map(missing_metrics, devices))):
+            extra, complete = self.cli_devices(expected)
+            if native:
+                devices, cli_used, conflict = join_inventory(devices, extra)
+                if cli_used:
+                    processes = None  # NVML may not have seen every GPU.
+            else:
+                devices = extra
+                cli_used = True
+
+        # Never synthesize an absent GPU from its last sample. An incomplete
+        # device report cannot establish process exit or idle status.
+        current = {g["index"] for g in devices}
+        missing = self.previous - current
+        self.previous = current
+        faulty = [g["index"] for g in devices if missing_metrics(g)]
+        notes = []
+        if missing:
+            notes.append("GPU indices missing from sample: " + ", ".join(map(str, sorted(missing))))
+        if reported > len(devices):
+            notes.append("Only %d of %d reported GPUs are readable" % (len(devices), reported))
+        if faulty:
+            notes.append("Utilization and memory unavailable: GPU " + ", ".join(map(str, faulty)))
+        if conflict:
+            notes.append("Conflicting GPU identities; supplemental readings discarded")
+        if not complete and cli_used and devices:
+            notes.append("Partial GPU query")
         if not devices:
-            self.note = "No readable NVIDIA GPUs. Check driver, permissions and device visibility."
+            notes.append("No readable NVIDIA GPUs. Check driver, permissions and device visibility")
+        if notes:
+            processes = None
+        elif processes is None and self.smi:
+            processes = self.cli_processes(devices)
+            cli_used |= processes is not None
+        if devices and processes is None:
+            notes.append("Compute process list unavailable")
+        self.note = ". ".join(notes) + "." if notes else None
+        self.source = "NVML" if native or not self.smi else "nvidia-smi"
+        if native and cli_used:
+            self.source += " + nvidia-smi"
+        return sorted(devices, key=lambda g: g["index"]), processes, conflict, native
+
+    def sample(self):
+        devices, processes, conflict, native = self.inventory()
+        if not devices or conflict:
             self.identity = None
-            return [], None, []
-        self.note = None
+            return devices, processes, []
         if not self.smi:
             return devices, processes, []
-        identity = [(g["index"], g["uuid"], g["bus"]) for g in devices]
+        identity = [(g["index"], g["uuid"], pci_id(g["bus"]) or g["bus"]) for g in devices]
         now = time.monotonic()
         if identity != self.identity or now >= self.next_topology:
             refreshed = parse_topology(run("nvidia-smi", "topo", "-m"))
+            indices = {g["index"] for g in devices}
+            refreshed = [link for link in refreshed if link["from"] in indices and link["to"] in indices]
             if identity != self.identity or self.topology != refreshed:
                 self.nvlink = NVLink()
+                self.next_dmon = 0
             self.topology = refreshed
             self.identity, self.next_topology = identity, now + 60
         if any(g["rx"] is None or g["tx"] is None for g in devices) and now >= self.next_dmon:
@@ -518,15 +709,19 @@ class NvidiaProvider(DeviceProvider):
             if not traffic or not any(x is not None for pair in traffic.values() for x in pair):
                 self.next_dmon = now + 60
             else:
-                self.source += " + dmon"
+                supplied = False
                 for g in devices:
                     if g["index"] in traffic:
                         for key, value in zip(("rx", "tx"), traffic[g["index"]]):
-                            if g[key] is None:
+                            if g[key] is None and value is not None:
                                 g[key] = value
+                                supplied = True
+                if supplied:
+                    self.source += " + dmon"
         links = [dict(link) for link in self.topology]
-        self.nvlink.measure(devices, links, self.nvml if self.source.startswith("NVML") else None)
-        if any(g["nvRx"] is not None or g["nvTx"] is not None for g in devices):
+        self.nvlink.measure(devices, links, self.nvml if native else None)
+        if (any(g["nvRx"] is not None or g["nvTx"] is not None for g in devices) or
+                any(link.get("forward") is not None or link.get("reverse") is not None for link in links)):
             self.source += " + nvlink"
         return devices, processes, links
 

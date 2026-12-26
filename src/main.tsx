@@ -31,7 +31,7 @@ import { ThemeContext, useAppearance } from './theme'
 import './style.css'
 const Monitor = lazy(() => import('./views/Monitor'))
 const Processes = lazy(() => import('./views/Processes'))
-const Trace = lazy(() => import('./views/Trace'))
+const Trace = lazy(() => import('./views/TraceWorkspace'))
 const params = new URLSearchParams(location.search)
 import Sidebar, { nav, type Page } from './Sidebar'
 import SceneTools from './SceneTools'
@@ -73,7 +73,8 @@ function App() {
   const [camera, setCamera] = useState<{ action: CameraAction; id: number }>({ action: 'isometric', id: 0 })
   const [projection, project] = useState('isometric')
   const [fps, setFps] = useState(0)
-  const [trace, setTrace] = useState(false)
+  const trace = page === 'trace'
+  const [openedTrace, setOpenedTrace] = useState(false)
   const [hint, help] = useState(false)
   const [warning, warn] = useState('')
   const {
@@ -162,7 +163,6 @@ function App() {
     if (small) collapse(true)
     if (n === name && archiveEnd) {
       setPage('twin')
-      setTrace(false)
       return
     }
     setArchiveEnd(undefined)
@@ -170,7 +170,6 @@ function App() {
     select(n ? (hosts.find((h) => h.name === n)?.sample?.gpus[0]?.index ?? 0) : null)
     seek(null)
     angle('reset')
-    setTrace(false)
     if (go) setPage('twin')
     setRange(300)
   }
@@ -183,7 +182,11 @@ function App() {
       if (!archiveEnd) seek(null)
       else setPlaying(false)
     }
-    if (page !== next) setTrace(false)
+    if (next === 'trace') {
+      setOpenedTrace(true)
+      setPlaying(false)
+      replayLatest.current = false
+    }
     setPage(next)
   }
   function mode(v: boolean) {
@@ -441,28 +444,35 @@ function App() {
                 onClick={() => collapse(false)}
               />
             )}
-            <div className="crumbs">
-              <Select
-                items={[['', all], ...hosts.map((h) => [h.name, h.name] as const)]}
-                label={z ? '服务器' : 'Server'}
-                value={name}
-                onChange={(n) => pick(n, cluster || !n || isTwin)}
-              >
-                <Server size={15} />
-              </Select>
-              <ChevronRight size={14} />
-              {focused && isTwin ? (
-                <button onClick={() => angle('reset')}>{current[z ? 1 : 2]}</button>
-              ) : (
-                <span>{current[z ? 1 : 2]}</span>
-              )}
-              {isTwin && focused && (
-                <>
-                  <ChevronRight size={14} />
-                  <b>GPU {selected}</b>
-                </>
-              )}
-            </div>
+            {trace ? (
+              <div className="crumbs">
+                <Waypoints size={16} />
+                <b>{current[z ? 1 : 2]}</b>
+              </div>
+            ) : (
+              <div className="crumbs">
+                <Select
+                  items={[['', all], ...hosts.map((h) => [h.name, h.name] as const)]}
+                  label={z ? '服务器' : 'Server'}
+                  value={name}
+                  onChange={(n) => pick(n, cluster || !n || isTwin)}
+                >
+                  <Server size={15} />
+                </Select>
+                <ChevronRight size={14} />
+                {focused && isTwin ? (
+                  <button onClick={() => angle('reset')}>{current[z ? 1 : 2]}</button>
+                ) : (
+                  <span>{current[z ? 1 : 2]}</span>
+                )}
+                {isTwin && focused && (
+                  <>
+                    <ChevronRight size={14} />
+                    <b>GPU {selected}</b>
+                  </>
+                )}
+              </div>
+            )}
             {demo && !trace && <b className="demo">DEMO</b>}
             {!demo && host && !trace && (sample || archiveEnd) && (
               <b className={'measured' + (!live ? ' historical' : '')}>
@@ -481,8 +491,8 @@ function App() {
               <i className="dot" />
               {trace
                 ? z
-                  ? '离线追踪'
-                  : 'Offline trace'
+                  ? '本地分析'
+                  : 'Local analysis'
                 : !live
                   ? playing
                     ? z
@@ -505,44 +515,56 @@ function App() {
                           ? '未连接'
                           : 'Offline'}
             </div>
-            <time
-              title={!live && sample ? new Date(sample.ts).toLocaleString() : z ? '上次采样' : 'Last sample'}
-            >
-              {!trace && stamp(sample?.ts ?? (cluster ? active[0]?.sample?.ts : undefined))}
-            </time>
-            <div className="separator" />
-            <Select
-              value={interval}
-              label={z ? '采样间隔' : 'Sampling interval'}
-              items={[1, 2, 5, 10].map((n) => [n, n + ' s'])}
-              onChange={(n) => change({ interval: +n })}
-            >
-              <Timer size={15} />
-            </Select>
-            <Icon
-              icon={live || playing ? Pause : Play}
-              label={
-                !live && !hasLive
-                  ? playing
-                    ? z
-                      ? '暂停回放'
-                      : 'Pause replay'
-                    : z
-                      ? '播放历史'
-                      : 'Play recording'
-                  : live
-                    ? z
-                      ? '暂停显示'
-                      : 'Pause display'
-                    : z
-                      ? '恢复实时'
-                      : 'Resume live'
-              }
-              disabled={emptyHistory || cluster || trace || page === 'overview' || page === 'alerts'}
-              onClick={() =>
-                !live && !hasLive ? play() : seek(live ? (sample?.ts ?? rows.at(-1)?.ts ?? null) : null)
-              }
-            />
+            {!trace && (
+              <>
+                <time
+                  title={
+                    !live && sample ? new Date(sample.ts).toLocaleString() : z ? '上次采样' : 'Last sample'
+                  }
+                >
+                  {!trace && stamp(sample?.ts ?? (cluster ? active[0]?.sample?.ts : undefined))}
+                </time>
+                <div className="separator" />
+                <Select
+                  value={interval}
+                  label={z ? '采样间隔' : 'Sampling interval'}
+                  items={[1, 2, 5, 10].map((n) => [n, n + ' s'])}
+                  onChange={(n) => change({ interval: +n })}
+                >
+                  <Timer size={15} />
+                </Select>
+                <Icon
+                  icon={live || playing ? Pause : Play}
+                  label={
+                    !live && !hasLive
+                      ? playing
+                        ? z
+                          ? '暂停回放'
+                          : 'Pause replay'
+                        : z
+                          ? '播放历史'
+                          : 'Play recording'
+                      : live
+                        ? z
+                          ? '暂停显示'
+                          : 'Pause display'
+                        : z
+                          ? '恢复实时'
+                          : 'Resume live'
+                  }
+                  disabled={emptyHistory || cluster || trace || page === 'overview' || page === 'alerts'}
+                  onClick={() =>
+                    !live && !hasLive ? play() : seek(live ? (sample?.ts ?? rows.at(-1)?.ts ?? null) : null)
+                  }
+                />
+              </>
+            )}
+            {trace && (
+              <button className="pill" onClick={() => navigate('timeline')}>
+                <History size={14} />
+                {z ? '采样历史' : 'Sample history'}
+              </button>
+            )}
             <Icon icon={Maximize2} label={z ? '全屏' : 'Full screen'} onClick={fullscreen} />
             {isTwin && !right && (
               <Icon
@@ -554,125 +576,128 @@ function App() {
           </header>
           <div className="content">
             <div className="work">
-              <Guard key={page} label={z ? '重试' : 'Retry'}>
-                <Suspense fallback={<div className="empty">MikuFlux</div>}>
-                  {isTwin ? (
-                    <>
-                      <div className={'stage ' + (focused ? 'focused' : '')}>
-                        {canView ? (
-                          <Twin
-                            theme={theme}
+              {openedTrace && (
+                <div className="training-pane" hidden={!trace}>
+                  <Guard label={z ? '重试' : 'Retry'}>
+                    <Suspense fallback={<div className="empty">MikuFlux</div>}>
+                      <Trace lang={lang} active={trace && visible} reduced={cfg.reduced || !cfg.animate} />
+                    </Suspense>
+                  </Guard>
+                </div>
+              )}
+              {!trace && (
+                <Guard key={page} label={z ? '重试' : 'Retry'}>
+                  <Suspense fallback={<div className="empty">MikuFlux</div>}>
+                    {isTwin ? (
+                      <>
+                        <div className={'stage ' + (focused ? 'focused' : '')}>
+                          {canView ? (
+                            <Twin
+                              theme={theme}
+                              {...{
+                                sample,
+                                hosts,
+                                lang,
+                                selected,
+                                cluster,
+                                focused,
+                                onSelect: select,
+                                onHost: pick,
+                                orbit,
+                                ortho,
+                                camera,
+                                onFps: setFps,
+                              }}
+                              onLink={(l) => {
+                                setSelected(null)
+                                setLink(l)
+                                setRight(true)
+                                setFocused(false)
+                              }}
+                              settings={{ ...cfg, animate: visible && cfg.animate && (live || playing) }}
+                            />
+                          ) : (
+                            noData
+                          )}
+                          <SceneTools
                             {...{
-                              sample,
-                              hosts,
                               lang,
-                              selected,
-                              cluster,
-                              focused,
-                              onSelect: select,
-                              onHost: pick,
+                              scenario,
+                              demo,
+                              sample,
+                              projection,
                               orbit,
                               ortho,
-                              camera,
-                              onFps: setFps,
+                              setOrbit,
+                              setOrtho,
+                              focused,
+                              selected,
+                              cluster,
+                              angle,
+                              select,
+                              canView,
+                              fps,
+                              hint,
+                              help,
                             }}
-                            onLink={(l) => {
-                              setSelected(null)
-                              setLink(l)
-                              setRight(true)
-                              setFocused(false)
+                            inspect={() => navigate('process')}
+                            showTrace={() => navigate('trace')}
+                            reduced={cfg.reduced}
+                            setScenario={(value) => {
+                              setScenario(value)
+                              seek(null)
                             }}
-                            settings={{ ...cfg, animate: visible && cfg.animate && (live || playing) }}
                           />
-                        ) : (
-                          noData
-                        )}
-                        <SceneTools
-                          {...{
-                            lang,
-                            scenario,
-                            demo,
-                            sample,
-                            projection,
-                            orbit,
-                            ortho,
-                            setOrbit,
-                            setOrtho,
-                            focused,
-                            selected,
-                            cluster,
-                            angle,
-                            select,
-                            canView,
-                            fps,
-                            hint,
-                            help,
-                          }}
-                          inspect={() => navigate('process')}
-                          showTrace={() => {
-                            navigate('timeline')
-                            setPlaying(false)
-                            setTrace(true)
-                          }}
-                          reduced={cfg.reduced}
-                          setScenario={(value) => {
-                            setScenario(value)
-                            seek(null)
-                          }}
-                        />
-                      </div>
-                      {!cluster && (
-                        <div
-                          className={'tray ' + (expanded ? '' : 'closed')}
-                          style={
-                            expanded && height
-                              ? { height }
-                              : expanded && sample && sample.gpus.length > 5
-                                ? { height: 'clamp(198px, 25vh, 280px)' }
-                                : undefined
-                          }
-                        >
-                          <Timeline {...timeProps} measured={!demo} />
                         </div>
-                      )}
-                    </>
-                  ) : page === 'overview' ? (
-                    <Overview
-                      {...{ hosts, lang, demo, pick }}
-                      connect={(n, on) => {
-                        connect(n, on)
-                        if (on) pick(n)
-                      }}
-                    />
-                  ) : page === 'alerts' ? (
-                    <Alerts {...{ alarms, cfg, change, demo, clear }} />
-                  ) : page === 'timeline' ? (
-                    <div className="timeline-page">
-                      <div className="tabs">
-                        <button className={!trace ? 'active' : ''} onClick={() => setTrace(false)}>
-                          <History />
-                          {z ? '采样历史' : 'Sample history'}
-                        </button>
-                        <button
-                          className={trace ? 'active' : ''}
-                          onClick={() => {
-                            setPlaying(false)
-                            setTrace(true)
-                          }}
-                        >
-                          <Waypoints size={15} />
-                          {z ? '离线追踪' : 'Offline trace'}
-                        </button>
+                        {!cluster && (
+                          <div
+                            className={'tray ' + (expanded ? '' : 'closed')}
+                            style={
+                              expanded && height
+                                ? { height }
+                                : expanded && sample && sample.gpus.length > 5
+                                  ? { height: 'clamp(198px, 25vh, 280px)' }
+                                  : undefined
+                            }
+                          >
+                            <Timeline {...timeProps} measured={!demo} />
+                          </div>
+                        )}
+                      </>
+                    ) : page === 'overview' ? (
+                      <Overview
+                        {...{ hosts, lang, demo, pick }}
+                        connect={(n, on) => {
+                          connect(n, on)
+                          if (on) pick(n)
+                        }}
+                      />
+                    ) : page === 'alerts' ? (
+                      <Alerts {...{ alarms, cfg, change, demo, clear }} />
+                    ) : page === 'timeline' ? (
+                      <div className="timeline-page">
+                        <div className="tabs">
+                          <button className="active" aria-current="page">
+                            <History />
+                            {z ? '采样历史' : 'Sample history'}
+                          </button>
+                          <button onClick={() => navigate('trace')}>
+                            <Waypoints size={15} />
+                            {z ? '离线追踪' : 'Offline trace'}
+                          </button>
+                        </div>
+                        <div>
+                          <Timeline {...timeProps} full expanded />
+                        </div>
                       </div>
-                      <div>{trace ? <Trace lang={lang} /> : <Timeline {...timeProps} full expanded />}</div>
-                    </div>
-                  ) : page === 'gpu' ? (
-                    <Monitor {...view} range={range} onRange={setRange} />
-                  ) : (
-                    <Processes {...view} />
-                  )}
-                </Suspense>
-              </Guard>
+                    ) : page === 'gpu' ? (
+                      <Monitor {...view} onSeek={seek} range={range} onRange={setRange} />
+                    ) : (
+                      <Processes {...view} />
+                    )}
+                  </Suspense>
+                </Guard>
+              )}
             </div>
             {isTwin && right && (
               <Inspector

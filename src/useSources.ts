@@ -47,11 +47,9 @@ export function useSources(options: Options) {
   const pending = useRef({ id: 0, rows: [] as Sample[] })
   const connected = useRef(new Set<string>())
   function connect(name: string, on = true) {
+    watchers.current.delete(name)
     if (on) connected.current.add(name)
-    else {
-      connected.current.delete(name)
-      watchers.current.delete(name)
-    }
+    else connected.current.delete(name)
     send(on ? 'connect' : 'disconnect', { host: name, interval })
     setFleet((old) => ({
       ...old,
@@ -97,6 +95,9 @@ export function useSources(options: Options) {
       if (!active) return
       const o = opts.current
       switch (e.type) {
+        case 'training':
+          window.dispatchEvent(new CustomEvent('mf-training', { detail: e }))
+          break
         case 'recent':
           if (!o.demo && !connected.current.size) o.recent(e.host, e.ts)
           break
@@ -125,7 +126,9 @@ export function useSources(options: Options) {
           break
         }
         case 'status':
-          if (e.status !== 'offline' && !connected.current.has(e.host)) return
+          // Ignore delayed disconnects after a reconnect, and late callbacks after stopping.
+          const requested = connected.current.has(e.host)
+          if (e.status === 'offline' ? requested : !requested) return
           if (e.status === 'error' && e.retrying === false) connected.current.delete(e.host)
           if (e.status === 'error')
             alerts(watchers.current.get(e.host)?.lost(e.host, Date.now(), o.rules) ?? [])

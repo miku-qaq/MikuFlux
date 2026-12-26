@@ -106,7 +106,10 @@ func verify(_ window: NSWindow, _ web: WKWebView) {
     let startsMeasured = try? await web.evaluateJavaScript(
       "!!document.querySelector('.overview') && !document.querySelector('.demo') && !document.querySelector('.host .online')"
     )
-    guard startsMeasured as? Bool == true else { print("FAIL · unexpected startup source"); exit(1) }
+    guard startsMeasured as? Bool == true else {
+      print("FAIL · unexpected startup source")
+      exit(1)
+    }
     log += "PASS · desktop opened offline without DEMO or SSH login\n"
     await run("document.querySelector('.mode').click()")
     await wait(0.5)
@@ -149,6 +152,72 @@ func verify(_ window: NSWindow, _ web: WKWebView) {
     await run(
       "JSON.stringify({detected:document.querySelectorAll('.host').length,online:document.querySelectorAll('.host .online').length})"
     )
+    await run("document.querySelector('[data-page=trace]').click()")
+    for _ in 0..<40 {
+      if (try? await web.evaluateJavaScript("!!document.querySelector('.local-train')")) as? Bool
+        == true
+      {
+        break
+      }
+      await wait(0.1)
+    }
+    await run("document.querySelector('.local-train').click()")
+    var trained = false
+    for _ in 0..<80 {
+      let ready = try? await web.evaluateJavaScript(
+        """
+        (() => {
+          const losses = Array.from(document.querySelectorAll('.trace-loss b'), b => +b.textContent)
+          return losses.length === 3 && losses[0] > losses[1] && losses[1] > losses[2]
+            && !!document.querySelector('.tp-graph') && document.querySelectorAll('.tp-phase').length === 3
+            && !document.querySelector('.host .online, .demo') && !window.qaErrors.length
+        })()
+        """)
+      if ready as? Bool == true {
+        trained = true
+        break
+      }
+      await wait(0.1)
+    }
+    log +=
+      "\(trained ? "PASS" : "FAIL") · native CPU training, loss and trace playback without SSH\n"
+    if !trained { failures += 1 }
+    await run("document.querySelector('.tp-phase')?.click()")
+    await snap("training")
+    // Exercise the WKWebView file-input path with in-memory test files, without
+    // opening the native picker or granting access to user files.
+    await run(
+      """
+      (() => {
+        const input = document.querySelector('.vx-trace input[type=file]')
+        const dt = new DataTransfer()
+        for (let rank = 0; rank < 2; rank++) {
+          const traceEvents = [{ph:'X',cat:'kernel',name:'GEMM',pid:1,tid:2,
+            ts:rank*100000,dur:100,args:{device:rank,rank}}]
+          dt.items.add(new File([JSON.stringify({traceEvents})], rank+'.json',
+            {type:'application/json'}))
+        }
+        input.files = dt.files
+        input.dispatchEvent(new Event('change', {bubbles:true}))
+      })()
+      """)
+    var imported = false
+    for _ in 0..<50 {
+      let ready = try? await web.evaluateJavaScript(
+        "document.querySelectorAll('.trace-files tbody tr').length===2 && !window.qaErrors.length"
+      )
+      if ready as? Bool == true {
+        imported = true
+        break
+      }
+      await wait(0.1)
+    }
+    log += "\(imported ? "PASS" : "FAIL") · two offline files in WKWebView\n"
+    if !imported {
+      failures += 1
+      await run(
+        "JSON.stringify([window.qaErrors,document.querySelector('.vx-file-error')?.textContent])")
+    }
     try? log.write(
       to: root.appendingPathComponent("results.txt"), atomically: true, encoding: .utf8)
     print(log)
