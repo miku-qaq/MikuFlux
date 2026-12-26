@@ -14,6 +14,7 @@ import {
   History,
   Bell,
 } from 'lucide-react'
+import { useEffect, useRef } from 'react'
 import { native, send } from './desktop'
 import { summary, fmt, online } from './model'
 import { Icon, MiniBars, statusText } from './ui'
@@ -62,6 +63,10 @@ export default function Sidebar({
     cluster = !name,
     active = hosts.filter(online).length,
     all = z ? '所有服务器' : 'All Servers'
+  const chosen = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    chosen.current?.scrollIntoView({ block: 'nearest' })
+  }, [name, hosts.length, mini])
   return (
     <aside className="sidebar">
       <div
@@ -121,6 +126,7 @@ export default function Sidebar({
           return (
             <button
               key={h.name}
+              ref={h.name === name ? chosen : undefined}
               className={'host ' + (h.name === name ? 'chosen' : '')}
               onClick={() => pick(h.name)}
               title={h.name + ' · ' + statusText(h.status, lang)}
@@ -156,14 +162,30 @@ export default function Sidebar({
                 ? '切换到真实 SSH'
                 : 'Switch to SSH'
               : z
-                ? '断开连接并进入演示'
-                : 'Disconnect & enter DEMO'
+                ? active
+                  ? '断开连接并进入演示'
+                  : '进入模拟演示'
+                : active
+                  ? 'Disconnect & enter DEMO'
+                  : 'Enter DEMO'
           }
           className="mode"
           onClick={() => mode(!demo)}
         >
           {demo ? <Cable /> : <Boxes />}
-          <span>{demo ? (z ? '连接 SSH' : 'Connect SSH') : z ? '断开并演示' : 'Disconnect & demo'}</span>
+          <span>
+            {demo
+              ? z
+                ? '连接 SSH'
+                : 'Connect SSH'
+              : active
+                ? z
+                  ? '断开并演示'
+                  : 'Disconnect & demo'
+                : z
+                  ? '模拟演示'
+                  : 'Demo mode'}
+          </span>
           <ChevronRight size={14} />
         </button>
         <button
@@ -182,7 +204,7 @@ export default function Sidebar({
       <div className="foot">
         <i className={'dot ' + (active ? 'online' : 'offline')} />
         <span>{demo ? (z ? '模拟数据' : 'Simulation') : active + (z ? ' 台已连接' : ' online')}</span>
-        <small>v0.1.0</small>
+        <small>v0.2.0</small>
       </div>
     </aside>
   )

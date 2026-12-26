@@ -74,6 +74,12 @@ private func privacy(_ file: URL) throws {
     try db.append(["ts": epoch + 4])
     try db.append(["host": "a"])
     try check(try timestamps(db) == [epoch, epoch + 1, epoch + 2], "Duplicate, demo, malformed row or ordering error")
+    let latest = try db.recent(aliases: ["a", weird], since: epoch, now: epoch + 100)
+    try check(latest?.host == "a" && latest?.ts == epoch + 2, "Newest local frame")
+    let eligible = try db.recent(aliases: [weird], since: epoch, now: epoch + 100)
+    try check(eligible?.host == weird && eligible?.ts == epoch, "Ignore removed aliases")
+    try check(try db.recent(aliases: ["a"], since: epoch + 3, now: epoch + 4) == nil, "No expired samples")
+    try check(try db.recent(aliases: ["a"], since: 0, now: epoch - 1) == nil, "No future samples")
     let range = try rows(db, from: epoch, to: epoch + 1)
     try check(range.count == 2 && range[0]["source"] as? String == "NVML" && range[1]["source"] as? String == "replacement",
               "Inclusive range or host/timestamp replacement error")

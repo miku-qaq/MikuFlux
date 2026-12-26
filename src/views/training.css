@@ -1,0 +1,229 @@
+.training-activity {
+  --ta-cols: 64px minmax(0, 1fr) 50px 41px;
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  flex-direction: column;
+  container-type: size;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.ta-scroll {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+.ta-axis,
+.ta-lane {
+  display: grid;
+  grid-template-columns: var(--ta-cols);
+  align-items: center;
+  line-height: 1.15;
+}
+.ta-axis {
+  flex: none;
+  height: 19px;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  color: var(--dim);
+  font-size: 10px;
+  background: var(--timeline);
+}
+.ta-axis div {
+  position: relative;
+  height: 100%;
+}
+.ta-axis time {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-family: var(--mono);
+}
+.ta-axis time:first-child {
+  transform: none;
+}
+.ta-axis time:last-child {
+  transform: translateX(-100%);
+}
+.ta-axis span:first-child {
+  padding-left: 5px;
+}
+.ta-axis span:not(:first-child),
+.ta-lane > span {
+  text-align: right;
+  padding-right: 4px;
+}
+.ta-lane {
+  flex: 1 0 14px;
+  min-height: 14px;
+  min-width: 0;
+  position: relative;
+  border-radius: 3px;
+}
+.ta-lane[data-hover='true'] {
+  background: var(--hover);
+}
+.ta-lane[data-active='true'] {
+  background: linear-gradient(90deg, var(--lane-start), var(--lane-end));
+  color: var(--teal);
+}
+.ta-lane button {
+  justify-content: flex-start;
+  height: 100%;
+  font-size: 11px;
+  font-weight: 520;
+  gap: 6px;
+  padding: 0 0 0 5px;
+  border-radius: 3px;
+}
+.ta-lane button i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--dim);
+}
+.ta-lane[data-active='true'] button i {
+  background: var(--teal);
+}
+.ta-cells {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  cursor: crosshair;
+  touch-action: none;
+  background: linear-gradient(to right, var(--signal-grid) 1px, transparent 1px) 0 0 / 16.66667% 100%;
+}
+.ta-cells svg {
+  position: absolute;
+  top: 10%;
+  left: 0;
+  height: 80%;
+  width: 100%;
+  display: block;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ta-s0 {
+  color: var(--teal);
+}
+.ta-s1 {
+  color: var(--blue);
+}
+.ta-s2 {
+  color: var(--purple);
+}
+.ta-stripe {
+  fill: currentColor;
+}
+.ta-stripe line {
+  stroke: currentColor;
+}
+.ta-lane > span {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.ta-count {
+  color: var(--muted);
+}
+.ta-cursor,
+.ta-hover {
+  background: var(--teal);
+  position: absolute;
+  inset-block: 0;
+  width: 1px;
+  pointer-events: none;
+}
+.ta-cursor {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--timeline) 66%, transparent);
+}
+.ta-hover {
+  background: var(--crosshair);
+}
+.training-activity footer {
+  display: flex;
+  flex: none;
+  min-height: 20px;
+  align-items: flex-end;
+  white-space: nowrap;
+  font-size: 10.5px;
+}
+.ta-key,
+.ta-detail {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  gap: 15px;
+  align-items: center;
+}
+.ta-detail {
+  gap: 12px;
+  color: var(--text);
+}
+.ta-detail b {
+  color: var(--teal);
+  font-weight: 550;
+}
+.ta-key span:last-child,
+.ta-task {
+  margin-left: auto;
+  color: var(--dim);
+}
+.ta-task {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ta-key i,
+.ta-detail i {
+  display: inline-block;
+  width: 11px;
+  height: 5px;
+  border-radius: 1px;
+  margin-right: 5px;
+  background: currentColor;
+  vertical-align: 1px;
+}
+@container (height < 145px) {
+  .ta-axis {
+    height: 16px;
+  }
+  .training-activity footer {
+    min-height: 17px;
+  }
+}
+@container (width < 760px) {
+  .ta-key,
+  .ta-detail {
+    gap: 9px;
+  }
+  .ta-lane,
+  .ta-axis {
+    --ta-cols: 58px minmax(0, 1fr) 44px 35px;
+  }
+  .ta-key,
+  .ta-detail {
+    font-size: 10px;
+  }
+  .ta-key i,
+  .ta-detail i {
+    margin-right: 4px;
+    width: 8px;
+  }
+}
+@container (width < 575px) {
+  .ta-key span:last-child,
+  .ta-task {
+    display: none;
+  }
+  .ta-axis time:nth-child(even) {
+    display: none;
+  }
+}

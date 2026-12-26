@@ -83,6 +83,23 @@ private final class Log {
         precondition(JSONSerialization.isValidJSONObject(sample))
         print("✓ Wire schema, host pinning, missing metrics, unsupported process mappings and malformed input")
 
+        let hints: [Any] = ["pytorch", "pytorch-autograd", "pt_autograd_3", "pytorch\n", NSNull(), 1]
+        var records: [Object] = hints.enumerated().map { index, hint in
+            ["gpu": 0, "pid": 101 + index, "name": "python", "framework": hint, "threads": ["raw-comm"]]
+        }
+        records.append(["gpu": 0, "pid": 201, "name": "legacy"])
+        let body: Object = ["ts": 100, "source": "fixture", "processes": records,
+                            "gpus": [["index": 0, "vendor": "NVIDIA", "name": "fixture"]]]
+        let wire = ProbeWire.prefix + (try JSONSerialization.data(withJSONObject: body))
+        let verified = ProbeWire.sample(wire, host: "test", interval: 1, now: 101)!
+        let verifiedRows = verified["processes"] as! [Object]
+        precondition(verifiedRows.count == records.count)
+        precondition(verifiedRows[0]["framework"] as? String == "pytorch")
+        precondition(verifiedRows[1]["framework"] as? String == "pytorch-autograd")
+        precondition(verifiedRows.dropFirst(2).allSatisfy { $0["framework"] is NSNull })
+        precondition(verifiedRows.allSatisfy { $0["threads"] == nil })
+        print("✓ Framework hint allow-list and legacy or invalid process fields")
+
         var clock = ProbeClock()
         precondition(clock.accepts(remote: 12000, now: 1000, interval: 1))
         precondition(clock.accepts(remote: 13000, now: 2000, interval: 1))

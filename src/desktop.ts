@@ -1,6 +1,7 @@
 import type { Host, Sample } from './types'
 import { csv } from './model'
 export type Event =
+  | { type: 'recent'; host: string; ts: number }
   | { type: 'aliases'; aliases: string[] }
   | { type: 'status'; host: string; status: Host['status']; error?: string; retrying?: boolean }
   | { type: 'sample'; sample: Sample }

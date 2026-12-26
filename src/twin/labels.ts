@@ -35,8 +35,13 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
   const marker = document.createElement('div')
   marker.style.cssText =
     'position:absolute;left:0;top:0;width:5px;height:5px;visibility:hidden;border-radius:50%;pointer-events:none'
-  root.append(dot, name, number)
-  if (host) root.appendChild(status)
+  if (host) root.append(dot, name, number, status)
+  else {
+    status.style.cssText =
+      'display:none;grid-area:2/1/3/4;font-size:10.5px;line-height:13px;text-align:center'
+    number.style.gridArea = '1/3'
+    root.append(dot, name, status, number)
+  }
   container.append(line, marker, root)
   root.onclick = () => onSelect(false)
   root.ondblclick = () => onSelect(true)
@@ -50,7 +55,14 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
     last = '',
     width = 100,
     height = 25
-  function data(item: GPU | Host, active: boolean, zh: boolean, theme: Surface, compact = false) {
+  function data(
+    item: GPU | Host,
+    active: boolean,
+    zh: boolean,
+    theme: Surface,
+    compact = false,
+    processes = 0,
+  ) {
     const palette = studio[theme].label
     selected = active
     let label: string,
@@ -91,6 +103,12 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
     } else {
       label = (compact ? '#' : item.vendor === 'Ascend' ? 'NPU ' : 'GPU ') + item.index
       metric = fmt(item.util)
+      if (processes > 0) {
+        note = zh ? '进程 ' + processes : processes + (processes === 1 ? ' proc' : ' procs')
+        if (!compact && item.memUsed != null && item.memTotal) {
+          note += (zh ? '  ·  显存 ' : '  ·  VRAM ') + fmt((100 * item.memUsed) / item.memTotal)
+        }
+      }
       const pressure = item.memUsed !== null && item.memTotal && item.memUsed / item.memTotal > 0.94
       color =
         item.util === null
@@ -105,9 +123,13 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
     if (key === last) return
     last = key
     if (!host) {
-      root.style.padding = compact ? '0 6px' : '0 9px'
-      root.style.gap = compact ? '4px' : '8px'
+      root.style.display = note ? 'grid' : 'flex'
+      root.style.gridTemplateColumns = compact ? 'auto 0 auto' : '5px 1fr auto'
+      root.style.height = note ? '42px' : '25px'
+      root.style.padding = note ? (compact ? '5px 6px' : '5px 9px') : compact ? '0 6px' : '0 9px'
+      root.style.gap = compact ? '3px' : '3px 8px'
       dot.style.display = compact ? 'none' : 'block'
+      status.style.display = note ? 'block' : 'none'
     }
     name.textContent = label
     status.textContent = note
@@ -210,6 +232,7 @@ export function projectLabels(
     }
     const w = tag.width,
       h = tag.height
+    const topLimit = cluster || h === 25 ? 54 : 64
     const side = x < width / 2 ? -1 : 1,
       vertical = y < height / 2 ? -1 : 1
     if (!focused && !cluster) {
@@ -220,7 +243,7 @@ export function projectLabels(
       const candidates =
         labels.length < 5
           ? [
-              [64, sy > 0 ? 76 : 32],
+              [h > 25 ? 94 : 64, sy > 0 ? 76 : 32],
               [29, 48],
               [82, 13],
               [0, 39],
@@ -236,7 +259,7 @@ export function projectLabels(
           py = target.y + sy * (v + h * 0.5) - h * 0.5
         const box = {
           x: Math.max(9, Math.min(width - w - 9, px)),
-          y: Math.max(54, Math.min(height - h - 47, py)),
+          y: Math.max(topLimit, Math.min(height - h - 47, py)),
           w,
           h,
         }
@@ -263,7 +286,7 @@ export function projectLabels(
         py = ty + (b ? b * (cluster ? 36 : 26) + (b * h) / 2 : 0) - h / 2
       const box = {
         x: Math.max(9, Math.min(width - w - 9, px)),
-        y: Math.max(54, Math.min(height - h - 47, py)),
+        y: Math.max(topLimit, Math.min(height - h - 47, py)),
         w,
         h,
       }
@@ -274,7 +297,7 @@ export function projectLabels(
       break
     }
     if (!done) {
-      if (tag.selected) tag.place(Math.max(9, Math.min(width - w - 9, x - w / 2)), 55, x, y - dy)
+      if (tag.selected) tag.place(Math.max(9, Math.min(width - w - 9, x - w / 2)), topLimit, x, y - dy)
       else tag.hide()
     }
   }

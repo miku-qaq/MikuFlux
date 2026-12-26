@@ -177,6 +177,82 @@ try {
   assert.equal(await track(), lightTrack)
   assert.deepEqual(await traceState(), trace)
   console.log('PASS · imported trace, canvas colors, selected span, rank and time range')
+
+  const playback = () => loc('.vx-trace .vx-segment button').nth(1).click()
+  const graph = loc('.tp-graph')
+  const cursor = async () => Number(await graph.getAttribute('aria-valuenow'))
+  const active = () => loc('.tp-event strong').allTextContents()
+  const overlap = async () => (await loc('.tp-summary span').getAttribute('data-overlap')) === 'true'
+  const next = () => graph.press('ArrowRight')
+  await playback()
+  assert.ok(Number(await graph.getAttribute('aria-valuemin')) > 0)
+  assert.ok(Number(await graph.getAttribute('aria-valuemax')) < 76500)
+  assert.ok((await active()).includes('GEMM'))
+  await click('.vx-trace .vx-segment button')
+  assert.deepEqual(await traceState(), trace)
+
+  const span = (name, ts, dur, rank = 0, device = 0, cat = 'kernel') => ({
+    ph: 'X',
+    name,
+    ts,
+    dur,
+    cat,
+    pid: 4,
+    args: { rank, device },
+  })
+  await loc('.vx-trace input[type=file]').setInputFiles({
+    name: 'playback.trace.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(
+      JSON.stringify([
+        span('Encoder.Forward', 0, 40000, 0, 0, 'cpu_op'),
+        span('bf16_gemm', 5000, 28000),
+        span('ncclDevKernel_AllGather', 8000, 5000, 1, 1),
+        span('ncclDevKernel_AllReduce', 18000, 20000),
+        span('Encoder.Backward', 50000, 10000, 0, 0, 'cpu_op'),
+      ]),
+    ),
+  })
+  await loc('.vx-tracks canvas').waitFor()
+  await playback()
+  assert.deepEqual(await active(), ['Encoder.Forward'])
+  await next()
+  await next()
+  assert.equal(await cursor(), 8000)
+  assert.equal(await overlap(), false, 'cross-rank kernels must not count as overlap')
+  await loc('.vx-trace select[aria-label=Rank]').selectOption('0')
+  await loc('.vx-trace select[aria-label=设备]').selectOption('0')
+  assert.equal(await cursor(), 0)
+  await next()
+  await next()
+  assert.equal(await cursor(), 18000)
+  assert.equal(await overlap(), true)
+  assert.deepEqual(await active(), ['Encoder.Forward', 'bf16_gemm', 'ncclDevKernel_AllReduce'])
+  const ink = () => canvasInk('.tp-graph canvas', '.vx-trace .vx-legend i')
+  const lightBands = await ink()
+  await shot('trace-playback-light')
+  await follow('dark')
+  assert.notEqual(await ink(), lightBands)
+  assert.equal(await cursor(), 18000)
+  await shot('trace-playback-dark')
+  const width = (await graph.boundingBox()).width
+  await drag('.tp-graph', width / 3, width * 0.75)
+  assert.deepEqual(await active(), [], 'missing events must leave a gap')
+  const pausedAt = await cursor()
+  await click('.tp-play')
+  await page.waitForFunction(
+    (t) => Number(document.querySelector('.tp-graph').getAttribute('aria-valuenow')) > t,
+    pausedAt,
+  )
+  await click('.tp-play')
+  const afterPause = await cursor()
+  await paint()
+  assert.equal(await cursor(), afterPause)
+  await next()
+  assert.deepEqual(await active(), ['Encoder.Backward'])
+  await click('.tp-event')
+  assert.match(await loc('.vx-event').textContent(), /Encoder\.Backward/)
+  console.log('PASS · offline playback, event stepping, overlap, filters, gaps, pause and inspection')
   assert.deepEqual(errors, [])
   console.log('Chrome', browser.version(), '· appearance follows browser media · output', out)
 } finally {

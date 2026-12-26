@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { scenarios, type Scenario } from './demo'
 import { Icon, Select } from './ui'
+import Workload from './Workload'
 import type { Lang, CameraAction, Sample } from './types'
 type Props = {
   lang: Lang
@@ -32,6 +33,8 @@ type Props = {
   fps: number
   angle: (v: CameraAction) => void
   select: (id: number | null, focus: boolean) => void
+  inspect: () => void
+  showTrace: () => void
   hint: boolean
   help: (v: boolean) => void
 }
@@ -55,6 +58,8 @@ export default function SceneTools({
   hint,
   help,
   setScenario,
+  inspect,
+  showTrace,
   reduced,
 }: Props) {
   const z = lang === 'zh'
@@ -75,7 +80,13 @@ export default function SceneTools({
   return (
     <>
       <div className="controls">
-        {demo ? scenarioPicker : <span className="source-tag">{sample?.source ?? 'OpenSSH'}</span>}
+        {demo ? (
+          scenarioPicker
+        ) : sample?.gpus.length ? (
+          <Workload sample={sample} lang={lang} inspect={inspect} trace={showTrace} />
+        ) : (
+          <span className="source-tag">{sample?.source ?? 'OpenSSH'}</span>
+        )}
         <div className="spacer" />
         {canView && (
           <div className="tools">
@@ -152,6 +163,7 @@ export default function SceneTools({
           size={14}
         />
         <div className="spacer" />
+        {!demo && sample && <small className="source-inline">{sample.source}</small>}
         <small>{z ? '逻辑拓扑' : 'Logical topology'}</small>
         <small className="fps">{fps ? fps + ' FPS' : ''}</small>
       </div>
@@ -166,9 +178,16 @@ export default function SceneTools({
           <p>{z ? '满亮参考值（GB/s）' : 'Brightness reference (GB/s)'} · PCIe 32 · NVLink 100 · NIC 12.5</p>
           <p>
             {z
-              ? '演示为模拟值。实测卡间流量仅来自确认的链路。时间线青绿为利用率，紫色为发送速率（优先 NVLink）。'
-              : 'DEMO is simulated. Measured peer activity requires mapped counters. Timeline shows utilization and TX (NVLink preferred).'}
+              ? '演示为模拟值。实测卡间流量仅来自确认的链路。曲线中青绿为利用率，紫色为发送速率（优先 NVLink）。'
+              : 'DEMO is simulated. Measured peer activity requires mapped counters. Curves show utilization and TX (NVLink preferred).'}
           </p>
+          {!demo && (
+            <p>
+              {z
+                ? '训练负载的三条色带依次显示计算、显存读写活动和 PCIe 收发总量。训练阶段请查看算子追踪。'
+                : 'Activity bands show compute, memory activity and PCIe RX + TX. Use a trace for phases.'}
+            </p>
+          )}
           <p>
             {z
               ? '拖动旋转，右键平移，滚轮缩放。双击聚焦，点空白查看主机。'

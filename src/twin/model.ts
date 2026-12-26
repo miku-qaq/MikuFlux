@@ -1,11 +1,11 @@
 import * as T from 'three'
-import { activity } from './activity'
+import { activity, advancePhase } from './activity'
 import { board, rack } from './board'
 import { bridge, flow } from './flow'
 import { disposeGraph, layout, plane } from './geometry'
 import { createLabel, type Label } from './labels'
 import { buildPackage, gpuPackage, isHBM } from './package'
-import type { TwinProps } from '../types'
+import type { Sample, TwinProps } from '../types'
 import { studio } from './palette'
 
 type Pick = { type: 'gpu' | 'link' | 'host'; key: number }
@@ -26,6 +26,18 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
     labels: Label[] = []
   const grid = layout(cluster ? hosts.length : (sample?.gpus.length ?? 0), cluster)
   let compact = false
+  let lastSample: Sample | undefined
+  const processes = new Map<number, Set<number>>()
+  function refreshProcesses(sample?: Sample) {
+    if (lastSample === sample) return
+    lastSample = sample
+    processes.clear()
+    if (sample?.demo || !sample?.processes) return
+    for (const proc of sample.processes) {
+      if (!processes.has(proc.gpu)) processes.set(proc.gpu, new Set())
+      processes.get(proc.gpu)!.add(proc.pid)
+    }
+  }
   const ticks: ((
     p: TwinProps,
     time: number,
@@ -88,6 +100,7 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
             v = now?.gpus[j]?.util
           u.rate.value = v == null ? -1 : v / 100
           u.t.value = time
+          advancePhase(mesh.material, dt, u.rate.value)
           u.gain.value = v == null ? studio[p.theme].missingGain : over ? 1.25 : 1
           u.glow.value = Number(p.settings.glow)
         })
@@ -125,20 +138,24 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
       label.anchor.set(slot.x, 0.6, slot.z)
       labels.push(label)
       const port = substrate.sockets[i]
+      // Both tracks terminate on this GPU's own edge connector, even if
+      // separate topology data lists a possible peer or fabric switch.
+      const side = port.x > slot.x ? 1 : -1
+      const turn = port.z === slot.z ? side : -1
       const local = flow(
-        { x: slot.x + (port.x > slot.x ? 1 : -1) * 1.617, z: port.z - 0.247 },
-        { x: port.x, z: port.z + 0.238 },
+        { x: slot.x + side * 1.52, z: port.z + turn * 0.76 },
+        { x: port.x, z: port.z - turn * 0.358 },
         'pcie',
-        0.365,
-        0.162,
+        0.404,
+        0.168,
       )
       root.add(local.mesh)
       ticks.push((p, time, dt, blend, hit, detail) => {
         const g = p.sample!.gpus[i]
         const selected = p.selected === id
         const hovered = hit?.type === 'gpu' && hit.key === id
-        label.data(g, selected || hovered, p.lang === 'zh', p.theme, compact)
-        item.update(g, selected, hovered, p.focused, !!detail, p.settings, p.theme, time, blend)
+        label.data(g, selected || hovered, p.lang === 'zh', p.theme, compact, processes.get(id)?.size)
+        item.update(g, selected, hovered, p.focused, !!detail, p.settings, p.theme, time, dt, blend)
         local.mesh.visible = g.tx !== null || g.rx !== null
         local.update(g.tx, g.rx, dt, p.settings.glow, p.focused && !selected ? 0.26 : 1)
       })
@@ -165,7 +182,8 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
   }
   function update(time: number, dt: number, blend: number, hit: Pick | undefined, detail: boolean) {
     const p = props()
-    compact = labels.length >= 12 || (labels.length >= 7 && parent.clientWidth < 780)
+    if (!p.cluster) refreshProcesses(p.sample)
+    compact = labels.length >= 12 || (labels.length >= 7 && parent.clientWidth < (processes.size ? 990 : 780))
     for (const tick of ticks) tick(p, time, dt, blend, hit, detail)
   }
   function dispose() {

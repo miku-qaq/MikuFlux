@@ -242,6 +242,7 @@ export function engine(
     )
       jump = true
     if (
+      (!p.sample?.demo && old.sample !== p.sample) ||
       old.selected !== p.selected ||
       old.focused !== p.focused ||
       changed ||

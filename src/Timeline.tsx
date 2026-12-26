@@ -10,6 +10,7 @@ import {
   SkipBack,
 } from 'lucide-react'
 import { waveform } from './waveform'
+import TrainingActivity from './views/TrainingActivity'
 import { stamp, lookup, fmt, rate, nearestBefore } from './model'
 import { Icon, Select } from './ui'
 import { exportSamples } from './desktop'
@@ -28,6 +29,7 @@ type Props = {
   setSpeed: (v: number) => void
   expanded: boolean
   toggle: () => void
+  measured?: boolean
   full?: boolean
   range: number
   setRange: (value: number) => void
@@ -48,6 +50,7 @@ export default function Timeline({
   expanded,
   toggle,
   full,
+  measured = false,
   range,
   setRange,
   resize,
@@ -55,6 +58,8 @@ export default function Timeline({
 }: Props) {
   const z = lang === 'zh'
   const [hover, setHover] = useState<{ ts: number; index: number }>()
+  const [bands, setBands] = useState(true)
+  const activity = measured && bands && !full
   const [saving, setSaving] = useState(false)
   const tray = useRef<HTMLDivElement>(null)
   const end = rows.at(-1)?.ts ?? Date.now()
@@ -68,12 +73,13 @@ export default function Timeline({
     [rows, start, last],
   )
   const devices = useMemo(() => {
+    if (activity) return []
     const ids = new Set<number>()
     for (const row of slice) for (const g of row.gpus) ids.add(g.index)
     return Array.from(ids)
       .sort((a, b) => a - b)
       .map((index) => ({ index, lines: waveform(slice, index, start, width) }))
-  }, [slice, start, width])
+  }, [slice, start, width, activity])
   const getTs = (event: PointerEvent<HTMLDivElement>) => {
     const b = event.currentTarget.getBoundingClientRect()
     return Math.max(
@@ -98,10 +104,33 @@ export default function Timeline({
         />
       )}
       <div className="time-head">
-        <button onClick={full ? undefined : toggle} className="time-title">
-          <ChartNoAxesCombined size={16} />
-          {z ? '时间线' : 'Timeline'}
-        </button>
+        {measured ? (
+          <div className="time-switch">
+            <button
+              aria-pressed={activity}
+              onClick={() => {
+                setBands(true)
+                if (!expanded) toggle()
+              }}
+            >
+              {z ? '训练负载' : 'Activity'}
+            </button>
+            <button
+              aria-pressed={!activity}
+              onClick={() => {
+                setBands(false)
+                if (!expanded) toggle()
+              }}
+            >
+              {z ? '曲线' : 'Curves'}
+            </button>
+          </div>
+        ) : (
+          <button onClick={full ? undefined : toggle} className="time-title">
+            <ChartNoAxesCombined size={16} />
+            {z ? '时间线' : 'Timeline'}
+          </button>
+        )}
         <div className="playback">
           <Icon
             icon={SkipBack}
@@ -126,22 +155,26 @@ export default function Timeline({
         </div>
         <time className="at-time">{stamp(at ?? rows.at(-1)?.ts)}</time>
         <button
-          disabled={!rows.length || (at === null && !available)}
+          disabled={!rows.length || !available}
           className={'live-button ' + (at === null && available ? 'realtime' : 'history')}
           onClick={() => seek(null)}
         >
           <Radio size={13} />
-          {at === null
-            ? available
-              ? z
-                ? '实时'
-                : 'Live'
+          {at != null && !available
+            ? z
+              ? '本地回放'
+              : 'Recording'
+            : at === null
+              ? available
+                ? z
+                  ? '实时'
+                  : 'Live'
+                : z
+                  ? '无实时数据'
+                  : 'No live sample'
               : z
-                ? '无实时数据'
-                : 'No live sample'
-            : z
-              ? '返回实时'
-              : 'Go live'}
+                ? '返回实时'
+                : 'Go live'}
         </button>
         <div className="spacer" />
         {full ? (
@@ -190,7 +223,9 @@ export default function Timeline({
       </div>
       {expanded && (
         <>
-          {devices.length ? (
+          {activity && rows.length ? (
+            <TrainingActivity {...{ rows, at, selected, lang, select, seek, available }} />
+          ) : devices.length ? (
             <div className="tracks">
               <div className="axis">
                 {Array.from({ length: 7 }, (_, i) => (

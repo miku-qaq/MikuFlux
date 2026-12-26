@@ -78,13 +78,19 @@ final class Store {
       let ts = sample["ts"] as? Int
     else { return }
     var safe = sample
-    // Preserve process metrics without storing arguments in the long-lived history.
+    // Keep only known process fields. Thread names and command paths stay out of history.
     if let procs = sample["processes"] as? [[String: Any]] {
       safe["processes"] = procs.map { row -> [String: Any] in
-        var r = row
+        var r = row.filter { ["pid", "gpu", "user", "name", "memory", "elapsed"].contains($0.key) }
         r["command"] = NSNull()
+        r["framework"] = NSNull()
+        if let hint = row["framework"] as? String, hint == "pytorch" || hint == "pytorch-autograd" {
+          r["framework"] = hint
+        }
         return r
       }
+    } else {
+      safe["processes"] = NSNull()
     }
     let data = try JSONSerialization.data(withJSONObject: safe)
     var st: OpaquePointer?
@@ -131,5 +137,30 @@ final class Store {
       }
     }
     if !batch.isEmpty { _ = send(batch) }
+  }
+}
+
+extension Store {
+  /// Only resume retained samples for a host still listed in the user's SSH config.
+  /// Read one indexed timestamp per alias, never scan or decode the whole recording.
+  func recent(aliases: [String], since: Int, now: Int) throws -> (host: String, ts: Int)? {
+    var st: OpaquePointer?
+    try check(sqlite3_prepare_v2(db,
+      "SELECT ts FROM samples WHERE host=? AND ts BETWEEN ? AND ? ORDER BY ts DESC LIMIT 1",
+      -1, &st, nil))
+    defer { sqlite3_finalize(st) }
+    var latest: (host: String, ts: Int)?
+    for alias in aliases {
+      try check(sqlite3_reset(st))
+      try check(sqlite3_bind_text(st, 1, alias, -1, transient))
+      try check(sqlite3_bind_int64(st, 2, Int64(since)))
+      try check(sqlite3_bind_int64(st, 3, Int64(now)))
+      let rc = sqlite3_step(st)
+      if rc == SQLITE_ROW {
+        let ts = Int(sqlite3_column_int64(st, 0))
+        if ts > (latest?.ts ?? Int.min) { latest = (alias, ts) }
+      } else { try check(rc) }
+    }
+    return latest
   }
 }

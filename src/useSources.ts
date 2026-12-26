@@ -12,6 +12,8 @@ interface Options {
   interval: number
   lang: Lang
   host: string
+  archiveEnd?: number
+  recent: (host: string, ts: number) => void
   range: number
   rules: Rules
   settings: () => void
@@ -33,10 +35,10 @@ function initDemo(o: Options) {
   return result
 }
 export function useSources(options: Options) {
-  const { demo, scenario, count, interval, range, host } = options
+  const { demo, scenario, count, interval, range, host, archiveEnd } = options
   const opts = useRef(options)
   opts.current = options
-  const [mock, setMock] = useState<Fleet>(() => initDemo(options))
+  const [mock, setMock] = useState<Fleet>(() => (demo ? initDemo(options) : {}))
   const [fleet, setFleet] = useState<Fleet>({})
   const [alarms, setAlarms] = useState<Alarm[]>([])
   const [visible, setVisible] = useState(true)
@@ -95,6 +97,9 @@ export function useSources(options: Options) {
       if (!active) return
       const o = opts.current
       switch (e.type) {
+        case 'recent':
+          if (!o.demo && !connected.current.size) o.recent(e.host, e.ts)
+          break
         case 'aliases':
           setFleet((old) =>
             Object.fromEntries(
@@ -138,7 +143,7 @@ export function useSources(options: Options) {
             const rows = pending.current.rows
             pending.current.rows = []
             update(e.host, (h) => ({
-              rows: merge(h.rows, rows, Date.now() - Math.max(900000, o.range * 1000)),
+              rows: merge(h.rows, rows, (o.archiveEnd ?? Date.now()) - Math.max(900000, o.range * 1000)),
             }))
             setLoading(false)
           }
@@ -189,10 +194,10 @@ export function useSources(options: Options) {
       setLoading(false)
       return
     }
-    const end = Date.now()
+    const end = archiveEnd ?? Date.now()
     setLoading(true)
     send('history', { host, start: end - range * 1000, end, id: pending.current.id })
-  }, [range, host, demo])
+  }, [range, host, demo, archiveEnd])
   return {
     hosts: Object.values(demo ? mock : fleet),
     alarms,

@@ -367,7 +367,22 @@ export default function Inspector({
                       key={p.pid}
                       name={
                         <>
-                          {p.name} <small>{p.pid}</small>
+                          <span
+                            title={
+                              p.framework
+                                ? z
+                                  ? '来自可见线程名，无法据此确定训练阶段'
+                                  : 'Thread marker only. Training phase unknown.'
+                                : p.name
+                            }
+                          >
+                            {p.framework === 'pytorch-autograd'
+                              ? 'PyTorch · Autograd'
+                              : p.framework
+                                ? 'PyTorch'
+                                : p.name}
+                          </span>{' '}
+                          <small>{p.pid}</small>
                         </>
                       }
                     >

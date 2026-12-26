@@ -1,5 +1,6 @@
 """MikuFlux's read-only, in-memory SSH probe. Python >=3.6, no installer."""
 import csv
+import itertools
 import json
 import math
 import os
@@ -70,6 +71,20 @@ def username(uid):
         return None
 
 
+def start_ticks(pid):
+    """Linux /proc stat field 22. The comm in parentheses may contain spaces or ')'."""
+    fields = read("/proc/%d/stat" % pid).rsplit(")", 1)
+    if len(fields) != 2 or not fields[0].startswith("%d (" % pid):
+        return None
+    value = value_at(fields[1].split(), 19)
+    return int(value) if value and value.isdigit() else None
+
+
+class ProcessRecord(dict):
+    # The identity check is local to this probe; only dictionary fields go on the wire.
+    __slots__ = ("started",)
+
+
 def process(gpu, pid, memory, name=None):
     # Only read the executable, never command arguments or environment variables.
     root = "/proc/%d" % pid
@@ -82,14 +97,71 @@ def process(gpu, pid, memory, name=None):
         executable = os.readlink(root + "/exe")[:256]
     except OSError:
         pass
+    ticks = start_ticks(pid)
     try:
-        started = int(read(root + "/stat").rsplit(")", 1)[1].split()[19]) / os.sysconf("SC_CLK_TCK")
-        elapsed = number(float(read("/proc/uptime").split()[0]) - started)
+        if ticks is not None:
+            started = ticks / os.sysconf("SC_CLK_TCK")
+            elapsed = number(float(read("/proc/uptime").split()[0]) - started)
     except (IndexError, ValueError, OSError):
         pass
     name = label(read(root + "/comm")) or (label(name) or "").split(" ", 1)[0]
-    return dict(gpu=gpu, pid=pid, memory=memory, name=os.path.basename(name) if name else "—",
-                elapsed=elapsed, user=owner, command=executable)
+    record = ProcessRecord(gpu=gpu, pid=pid, memory=memory, name=os.path.basename(name) if name else "—",
+                           elapsed=elapsed, user=owner, command=executable, framework=None)
+    record.started = ticks
+    return record
+
+
+class FrameworkHints:
+    """Only classify observed thread names. An idle autograd worker can persist between jobs."""
+    PERIOD = 5
+    MAX_PIDS = 16
+    MAX_THREADS = 256
+
+    def __init__(self):
+        self.next_scan = 0
+        self.offset = 0
+        self.labels = {}
+
+    def classify(self, pid, started):
+        if start_ticks(pid) != started:
+            return None
+        result = None
+        try:
+            with os.scandir("/proc/%d/task" % pid) as tasks:
+                for task in itertools.islice(tasks, self.MAX_THREADS):
+                    if not task.name.isdigit():
+                        continue
+                    name = read(task.path + "/comm")
+                    if re.fullmatch(r"pt_autograd_[0-9]{1,3}", name):
+                        result = "pytorch-autograd"
+                        break
+                    if name == "pt_main_thread":
+                        result = "pytorch"
+        except OSError:
+            return None
+        # A PID may exit or be reused during the scan. Never associate the new
+        # occupant's threads with an earlier device sample.
+        return result if result and start_ticks(pid) == started else None
+
+    def annotate(self, records):
+        # Start from the complete device process list. Never enumerate /proc itself.
+        groups = {}
+        for row in records or ():
+            row["framework"] = None
+            if row.started is not None and row["pid"] > 0:
+                groups.setdefault((row["pid"], row.started), []).append(row)
+        now = time.monotonic()
+        self.labels = {key: value for key, value in self.labels.items() if key in groups}
+        if groups and now >= self.next_scan:
+            keys = sorted(groups)
+            offset = self.offset % len(keys)
+            batch = (keys[offset:] + keys[:offset])[:self.MAX_PIDS]
+            self.offset = (offset + len(batch)) % len(keys)
+            self.labels.update({key: self.classify(*key) for key in batch})
+            self.next_scan = now + self.PERIOD
+        for key, rows in groups.items():
+            for row in rows:
+                row["framework"] = self.labels.get(key)
 
 
 def device(index, name, vendor):
@@ -543,11 +615,13 @@ def main():
         sys.exit(2)
     provider = discover()
     system = SystemProvider()
+    frameworks = FrameworkHints()
     user = username(os.getuid())
     try:
         while True:
             start = time.monotonic()
             devices, processes, links = provider.sample()
+            frameworks.annotate(processes)
             frame = dict(source=provider.source, user=user, gpus=devices, processes=processes, links=links,
                          system=system.sample(), ts=timestamp(), note=provider.note)
             payload = json.dumps(frame, allow_nan=False, separators=(",", ":"))

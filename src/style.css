@@ -1771,3 +1771,119 @@ time,
   color: var(--muted);
   background: radial-gradient(ellipse at center, var(--loader), var(--bg) 82%);
 }
+
+/* Measured workloads and locally recorded sessions */
+.measured {
+  color: var(--active-text);
+  background: var(--active-bg);
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 550;
+}
+.measured.historical {
+  color: var(--badge-text);
+  background: var(--badge-bg);
+}
+.connect-guide {
+  color: var(--muted);
+  margin-bottom: 18px;
+  font-size: 13px;
+}
+.pill.connect-live,
+.pill.connect-live:hover {
+  color: var(--active-text);
+  background: var(--active-bg);
+  border-color: color-mix(in srgb, var(--teal) 30%, transparent);
+}
+.pill.connect-live:hover {
+  border-color: var(--teal);
+}
+.workload,
+.time-switch {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  font-size: 12px;
+}
+.workload {
+  border: 1px solid var(--float-border);
+  background: var(--float);
+  box-shadow: 0 2px 7px var(--float-shadow);
+  border-radius: 8px;
+  height: 33px;
+  padding: 0 3px;
+}
+.workload button {
+  height: 26px;
+  color: var(--muted);
+  padding: 0 8px;
+}
+.workload svg,
+.workload strong {
+  color: var(--teal);
+}
+.workload b {
+  font-weight: 560;
+  color: var(--text);
+  margin-right: 3px;
+}
+.workload-avg {
+  margin-left: 4px;
+}
+.workload .trace-shortcut {
+  border-left: 1px solid var(--line);
+  border-radius: 0 5px 5px 0;
+  gap: 5px;
+}
+.workload .trace-shortcut svg {
+  color: var(--purple);
+}
+.time-switch {
+  border-radius: 7px;
+  padding: 2px;
+  border: 1px solid var(--line);
+}
+.time-switch button {
+  padding: 3px 9px;
+  color: var(--muted);
+}
+.time-switch button[aria-pressed='true'] {
+  color: var(--active-text);
+  background: var(--active-bg);
+  font-weight: 550;
+}
+.controls {
+  container-type: inline-size;
+}
+@container (max-width: 650px) {
+  .workload-avg {
+    display: none;
+  }
+}
+@container (max-width: 552px) {
+  .workload span {
+    display: none;
+  }
+  .workload button {
+    padding: 0 5px;
+  }
+}
+@container (max-width: 477px) {
+  .workload .trace-shortcut {
+    display: none;
+  }
+}
+@media (max-width: 1280px) {
+  .source-inline {
+    display: none;
+  }
+}
+@media (max-width: 930px) {
+  .measured {
+    display: none;
+  }
+  .time-switch button {
+    padding: 3px 6px;
+  }
+}

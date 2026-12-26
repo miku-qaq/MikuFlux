@@ -294,6 +294,21 @@ export function Overview({
           {live.length} / {hosts.length} {z ? '在线' : 'online'} · {gpus.length} GPU
         </small>
       </h3>
+      {!demo && !live.length && (
+        <p className="connect-guide">
+          {!native
+            ? z
+              ? '请打开桌面版使用 SSH。'
+              : 'Use the desktop app for SSH.'
+            : !hosts.length
+              ? z
+                ? '未发现可用主机。请先在 ~/.ssh/config 中添加 Host 别名。'
+                : 'Add a Host alias in ~/.ssh/config.'
+              : z
+                ? '选择训练服务器，点击「连接」打开实时数字孪生。仅在本机记录采样。'
+                : 'Connect to a training host to open its live digital twin. Samples stay on this Mac.'}
+        </p>
+      )}
       {hosts.map((h) => {
         const s = h.sample,
           data = summary(s)

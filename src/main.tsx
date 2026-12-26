@@ -44,9 +44,13 @@ function App() {
   const theme = useAppearance(cfg.appearance)
   const { lang, interval } = cfg,
     z = lang === 'zh'
-  const [demo, setDemo] = useState(true)
-  const [page, setPage] = useState<Page>('twin')
-  const [name, setName] = useState(servers[0])
+  // Only the browser preview lacks an SSH bridge. Desktop starts from real measurements.
+  const [demo, setDemo] = useState(!native)
+  const [page, setPage] = useState<Page>(native ? 'overview' : 'twin')
+  const [name, setName] = useState(native ? '' : servers[0])
+  const [archiveEnd, setArchiveEnd] = useState<number>()
+  const opening = useRef(native)
+  const replayLatest = useRef(false)
   const [selected, setSelected] = useState<number | null>(0)
   const [focused, setFocused] = useState(false)
   const [link, setLink] = useState<Link>()
@@ -72,7 +76,14 @@ function App() {
   const [trace, setTrace] = useState(false)
   const [hint, help] = useState(false)
   const [warning, warn] = useState('')
-  const { hosts, alarms, visible, loading, connect, clear } = useSources({
+  const {
+    hosts,
+    alarms,
+    visible,
+    loading,
+    connect: switchConnection,
+    clear,
+  } = useSources({
     demo,
     count,
     scenario,
@@ -80,6 +91,16 @@ function App() {
     lang,
     host: name,
     range,
+    archiveEnd,
+    recent(host, ts) {
+      if (!opening.current || !host || !Number.isFinite(ts)) return
+      opening.current = false
+      replayLatest.current = !cfg.reduced && cfg.animate
+      setArchiveEnd(ts)
+      setName(host)
+      setAt(ts)
+      setPage('twin')
+    },
     rules: cfg.rules,
     settings: () => prefs(true),
     warn,
@@ -102,11 +123,21 @@ function App() {
   const current = nav.find((n) => n[0] === page)!
   const refEnd = useRef(0)
   refEnd.current = rows.at(-1)?.ts ?? 0
+  function connect(host: string, on: boolean) {
+    opening.current = false
+    replayLatest.current = false
+    if (host === name) {
+      setArchiveEnd(undefined)
+      seek(null)
+    }
+    switchConnection(host, on)
+  }
   function change(delta: Partial<Settings>) {
     setCfg((v) => ({ ...v, ...delta }))
-    if (delta.interval) seek(null)
+    if (delta.interval && !archiveEnd) seek(null)
   }
   function seek(t: number | null) {
+    replayLatest.current = false
     setPlaying(false)
     setAt(t)
   }
@@ -127,7 +158,14 @@ function App() {
     if (focus) angle('focus')
   }
   function pick(n: string, go = true) {
+    opening.current = false
     if (small) collapse(true)
+    if (n === name && archiveEnd) {
+      setPage('twin')
+      setTrace(false)
+      return
+    }
+    setArchiveEnd(undefined)
     setName(n)
     select(n ? (hosts.find((h) => h.name === n)?.sample?.gpus[0]?.index ?? 0) : null)
     seek(null)
@@ -137,14 +175,20 @@ function App() {
     setRange(300)
   }
   function navigate(next: Page) {
+    opening.current = false
     if (small) collapse(true)
     if (!name && ['gpu', 'process', 'timeline'].includes(next) && hosts.length)
       pick((active[0] ?? hosts[0]).name, false)
-    if (next === 'overview' || next === 'alerts') seek(null)
+    if (next === 'overview' || next === 'alerts') {
+      if (!archiveEnd) seek(null)
+      else setPlaying(false)
+    }
     if (page !== next) setTrace(false)
     setPage(next)
   }
   function mode(v: boolean) {
+    opening.current = false
+    setArchiveEnd(undefined)
     setDemo(v)
     pick(v ? servers[0] : '')
     setPage(v ? 'twin' : 'overview')
@@ -155,6 +199,7 @@ function App() {
     else document.exitFullscreen()
   }
   function play() {
+    replayLatest.current = false
     if (playing) {
       setPlaying(false)
       return
@@ -166,18 +211,43 @@ function App() {
     setPlaying(true)
   }
   useEffect(() => {
+    if (!replayLatest.current || !archiveEnd || rows.at(-1)?.ts !== archiveEnd) return
+    replayLatest.current = false
+    // Preview the last continuous minute once, never starting inside a gap.
+    let i = rows.length - 1
+    while (
+      i > 0 &&
+      archiveEnd - rows[i - 1].ts <= 60000 &&
+      rows[i].ts - rows[i - 1].ts <= rows[i - 1].interval * 1500
+    )
+      i--
+    if (rows[i].ts < archiveEnd) {
+      setAt(rows[i].ts)
+      setPlaying(true)
+    }
+  }, [archiveEnd, rows])
+  const hasLive = !!host?.sample
+  useEffect(() => {
     if (!playing) return
     let now = performance.now()
     const id = setInterval(() => {
       const elapsed = performance.now() - now
       now += elapsed
-      setAt((a) => (a == null ? null : a + elapsed * speed >= refEnd.current ? null : a + elapsed * speed))
+      setAt((a) =>
+        a == null
+          ? null
+          : a + elapsed * speed >= refEnd.current
+            ? hasLive
+              ? null
+              : refEnd.current
+            : a + elapsed * speed,
+      )
     }, 120)
     return () => clearInterval(id)
-  }, [speed, playing])
+  }, [speed, playing, hasLive])
   useEffect(() => {
-    if (at == null) setPlaying(false)
-  }, [at])
+    if (at == null || (!hasLive && at >= refEnd.current)) setPlaying(false)
+  }, [at, hasLive])
   useEffect(() => {
     const resize = () => setWidth(window.innerWidth)
     const key = (e: KeyboardEvent) => {
@@ -211,6 +281,9 @@ function App() {
   useEffect(() => {
     send('config', { lang, hours: cfg.hours, mb: cfg.mb, background: cfg.background })
   }, [lang, cfg.hours, cfg.mb, cfg.background])
+  useEffect(() => {
+    if (native) send('recent', { hours: cfg.hours })
+  }, [])
   useEffect(() => {
     const idleKnown = active.every((h) => h.sample?.processes != null)
     const util = fmt(avg(devices.map((g) => g.util)), '%')
@@ -282,14 +355,11 @@ function App() {
   }
   const connectButton = (h: Host) => (
     <button
-      className="pill"
-      onClick={() => {
-        seek(null)
-        connect(h.name, canConnect(h))
-      }}
+      className={'pill' + (canConnect(h) ? ' connect-live' : '')}
+      onClick={() => connect(h.name, canConnect(h))}
     >
       <Power size={14} />
-      {connectionLabel(h, lang)}
+      {archiveEnd && canConnect(h) ? (z ? '连接实时' : 'Connect live') : connectionLabel(h, lang)}
     </button>
   )
   const unavailable = !!sample && !sample.gpus.length
@@ -332,8 +402,8 @@ function App() {
       </p>
       {host && !demo && live && connectButton(host)}
       {!live && (
-        <button className="pill" onClick={() => seek(null)}>
-          {z ? '返回实时' : 'Go live'}
+        <button className="pill" onClick={() => seek(hasLive ? null : refEnd.current)}>
+          {hasLive ? (z ? '返回实时' : 'Go live') : z ? '返回最近采样' : 'Latest recording'}
         </button>
       )}
     </div>
@@ -393,41 +463,52 @@ function App() {
                 </>
               )}
             </div>
-            {demo && <b className="demo">DEMO</b>}
+            {demo && !trace && <b className="demo">DEMO</b>}
+            {!demo && host && !trace && (sample || archiveEnd) && (
+              <b className={'measured' + (!live ? ' historical' : '')}>
+                {live ? (z ? '实测' : 'SSH') : z ? '历史实测' : 'History'}
+              </b>
+            )}
             <div className="spacer" />
             {loading && <RefreshCw size={13} className="loading" />}
-            {!demo && host && connectButton(host)}
+            {!demo && !trace && host && connectButton(host)}
             <div
               className={
                 'live-indicator ' +
-                (!live ? 'paused' : (host && !sample) || !active.length || unavailable ? 'down' : '')
+                (trace || !live ? 'paused' : (host && !sample) || !active.length || unavailable ? 'down' : '')
               }
             >
               <i className="dot" />
-              {!live
-                ? playing
-                  ? z
-                    ? '回放'
-                    : 'Replay'
-                  : z
-                    ? '已暂停'
-                    : 'Paused'
-                : unavailable
-                  ? z
-                    ? '无设备'
-                    : 'No GPU'
-                  : host && !sample
-                    ? statusText(host.status, lang)
-                    : active.length
-                      ? z
-                        ? '实时'
-                        : 'Live'
-                      : z
-                        ? '未连接'
-                        : 'Offline'}
+              {trace
+                ? z
+                  ? '离线追踪'
+                  : 'Offline trace'
+                : !live
+                  ? playing
+                    ? z
+                      ? '回放'
+                      : 'Replay'
+                    : z
+                      ? '已暂停'
+                      : 'Paused'
+                  : unavailable
+                    ? z
+                      ? '无设备'
+                      : 'No GPU'
+                    : host && !sample
+                      ? statusText(host.status, lang)
+                      : active.length
+                        ? z
+                          ? '实时'
+                          : 'Live'
+                        : z
+                          ? '未连接'
+                          : 'Offline'}
             </div>
-            <time title={z ? '上次采样' : 'Last sample'}>
-              {stamp(sample?.ts ?? (cluster ? active[0]?.sample?.ts : undefined))}
+            <time
+              title={!live && sample ? new Date(sample.ts).toLocaleString() : z ? '上次采样' : 'Last sample'}
+            >
+              {!trace && stamp(sample?.ts ?? (cluster ? active[0]?.sample?.ts : undefined))}
             </time>
             <div className="separator" />
             <Select
@@ -440,9 +521,27 @@ function App() {
             </Select>
             <Icon
               icon={live || playing ? Pause : Play}
-              label={live ? (z ? '暂停显示' : 'Pause display') : z ? '恢复实时' : 'Resume live'}
+              label={
+                !live && !hasLive
+                  ? playing
+                    ? z
+                      ? '暂停回放'
+                      : 'Pause replay'
+                    : z
+                      ? '播放历史'
+                      : 'Play recording'
+                  : live
+                    ? z
+                      ? '暂停显示'
+                      : 'Pause display'
+                    : z
+                      ? '恢复实时'
+                      : 'Resume live'
+              }
               disabled={emptyHistory || cluster || trace || page === 'overview' || page === 'alerts'}
-              onClick={() => seek(live ? (sample?.ts ?? rows.at(-1)?.ts ?? null) : null)}
+              onClick={() =>
+                !live && !hasLive ? play() : seek(live ? (sample?.ts ?? rows.at(-1)?.ts ?? null) : null)
+              }
             />
             <Icon icon={Maximize2} label={z ? '全屏' : 'Full screen'} onClick={fullscreen} />
             {isTwin && !right && (
@@ -509,6 +608,12 @@ function App() {
                             hint,
                             help,
                           }}
+                          inspect={() => navigate('process')}
+                          showTrace={() => {
+                            navigate('timeline')
+                            setPlaying(false)
+                            setTrace(true)
+                          }}
                           reduced={cfg.reduced}
                           setScenario={(value) => {
                             setScenario(value)
@@ -527,12 +632,18 @@ function App() {
                                 : undefined
                           }
                         >
-                          <Timeline {...timeProps} />
+                          <Timeline {...timeProps} measured={!demo} />
                         </div>
                       )}
                     </>
                   ) : page === 'overview' ? (
-                    <Overview {...{ hosts, lang, demo, connect, pick }} />
+                    <Overview
+                      {...{ hosts, lang, demo, pick }}
+                      connect={(n, on) => {
+                        connect(n, on)
+                        if (on) pick(n)
+                      }}
+                    />
                   ) : page === 'alerts' ? (
                     <Alerts {...{ alarms, cfg, change, demo, clear }} />
                   ) : page === 'timeline' ? (
@@ -545,7 +656,7 @@ function App() {
                         <button
                           className={trace ? 'active' : ''}
                           onClick={() => {
-                            seek(null)
+                            setPlaying(false)
                             setTrace(true)
                           }}
                         >

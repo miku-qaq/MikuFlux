@@ -3,7 +3,7 @@ import type { Num } from '../types'
 import type { Point } from './geometry'
 
 const profile = {
-  pcie: { color: [0.29, 0.6, 1], scale: 32_000, width: 0.275 },
+  pcie: { color: [0.29, 0.6, 1], scale: 32_000, width: 0.363 },
   nv: { color: [0.67, 0.497, 1], scale: 100_000, width: 0.482 },
   net: { color: [1, 0.69, 0.275], scale: 12_500, width: 0.237 },
 }
@@ -11,7 +11,7 @@ const profile = {
 const fragmentShader = /* glsl */ `
   varying vec2 st;
   uniform vec3 tint;
-  uniform float gain, glow;
+  uniform float gain, glow, localBus;
   uniform vec2 phase, traffic;
   void main(){
     vec2 q=vec2(st.x,st.y*2.-1.);
@@ -24,16 +24,24 @@ const fragmentShader = /* glsl */ `
     float line=1.-smoothstep(.077-aa,.077+aa,d);
     float tube=1.-smoothstep(.146-aa,.146+aa,d);
     float base=tube*(.19+.20*density)+line*(.25+.34*density);
-    float head=fract((forward?phase.x:phase.y)-u*(1.1+1.53*density));
-    float tail=exp(-head*7.);
-    float pulse=(1.-smoothstep(.05,.113,head))*(1.-smoothstep(.06,.195,d));
+    float head=fract((forward?phase.x:phase.y)-u*(1.12+1.42*density));
+    float tail=exp(-head*mix(7.,5.6,localBus));
+    float tip=1.-smoothstep(.026,.081,abs(head-.047));
+    float packet=1.-smoothstep(.036,.094,abs(head-.081));
+    float wedge=1.-smoothstep(.055+.68*head,.116+.68*head,d);
+    float pulse=packet*wedge;
+    float shape=localBus * (1.-smoothstep(.035,.167,d)) * tail;
     float k=step(.0001,density);
-    vec3 trough=mix(vec3(.15,.21,.26),tint,.09+.84*k);
-    vec3 beam=mix(tint,vec3(.94,.965,1.),.66);
-    vec3 lit=trough*base + k*(beam*(line*tail*.44+pulse*.63)+
-       glow*tint*exp(-d*d*16.)*(.10+.35*tail+.19*density));
+    vec3 hue=mix(tint,vec3(.23,.77,1.),localBus*float(!forward)*.67);
+    vec3 trough=mix(vec3(.15,.21,.26),hue,.09+.84*k);
+    vec3 beam=mix(hue,vec3(.94,.965,1.),.69);
+    vec3 lit=trough*base + k*(beam*(line*tail*.44+pulse*.65+tip*line*localBus*.35)+
+       hue*shape*.48+glow*hue*exp(-d*d*16.)*(.10+.35*tail+.19*density+.21*localBus*tail));
     float taper=.69+.31*sin(3.14159*st.x);
-    gl_FragColor=vec4(lit, taper*gain*.92);
+    // Curved ribbons can project past the board silhouette. Let the
+    // transparent canvas show through wherever there is no emitted light.
+    float energy=clamp(max(lit.r,max(lit.g,lit.b)),.0001,1.);
+    gl_FragColor=vec4(lit/energy, taper*gain*energy*.89);
   }
 `
 
@@ -49,16 +57,11 @@ export function flow(a: Point, b: Point, type: keyof typeof profile, startY = 0.
     indices: number[] = []
   const start = new T.Vector3(a.x, startY, a.z),
     end = new T.Vector3(b.x, endY, b.z)
+  const arch = type === 'nv' ? 0.3 : type === 'pcie' ? 0.22 : 0.11
   const path = new T.CubicBezierCurve3(
     start,
-    start
-      .clone()
-      .lerp(end, 0.21)
-      .addScaledVector(T.Object3D.DEFAULT_UP, type === 'nv' ? 0.3 : 0.11),
-    start
-      .clone()
-      .lerp(end, 0.79)
-      .addScaledVector(T.Object3D.DEFAULT_UP, type === 'nv' ? 0.3 : 0.11),
+    start.clone().lerp(end, 0.21).addScaledVector(T.Object3D.DEFAULT_UP, arch),
+    start.clone().lerp(end, 0.79).addScaledVector(T.Object3D.DEFAULT_UP, arch),
     end,
   )
   for (let i = 0; i <= 20; i++) {
@@ -77,11 +80,13 @@ export function flow(a: Point, b: Point, type: keyof typeof profile, startY = 0.
   geometry.setAttribute('position', new T.Float32BufferAttribute(pos, 3))
   geometry.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
   geometry.setIndex(indices)
+  const shift = Math.abs(a.x * 0.67 + a.z * 0.39)
   const uniforms = {
+    localBus: { value: type === 'pcie' ? 1 : 0 },
     tint: { value: new T.Vector3(...color) },
     gain: { value: 1 },
     glow: { value: 1 },
-    phase: { value: new T.Vector2(0.25, 0.5) },
+    phase: { value: new T.Vector2(shift % 1, (shift * 1.29 + 0.39) % 1) },
     traffic: { value: new T.Vector2(0, 0) },
   }
   const mat = new T.ShaderMaterial({
@@ -97,16 +102,27 @@ export function flow(a: Point, b: Point, type: keyof typeof profile, startY = 0.
   })
   const mesh = new T.Mesh(geometry, mat)
   const scaleRate = (val: Num | undefined) =>
-    val !== null && val !== undefined && val > 0 ? Math.sqrt(Math.min(1, val / scale)) : 0
+    val !== null && val !== undefined && Number.isFinite(val) && val > 0
+      ? Math.sqrt(Math.min(1, val / scale))
+      : 0
   function update(forward: Num | undefined, reverse: Num | undefined, dt: number, glow: boolean, gain = 1) {
     const f = scaleRate(forward),
       r = scaleRate(reverse)
     uniforms.gain.value = gain
     uniforms.glow.value = Number(glow)
-    uniforms.traffic.value.set(f, r)
+    const signal = uniforms.traffic.value
+    // Ease only between positive measurements. Stop a lane immediately when
+    // the counter is unavailable or zero, also after seeking a static sample.
+    const alpha = dt > 0 ? 1 - Math.exp(-dt * 10) : 1
+    signal.set(
+      f > 0 ? T.MathUtils.lerp(signal.x, f, alpha) : 0,
+      r > 0 ? T.MathUtils.lerp(signal.y, r, alpha) : 0,
+    )
     const p = uniforms.phase.value
     const step = dt / Math.max(0.94, distance * 0.73)
-    p.set((p.x + step * (0.43 + 2.35 * f)) % 1, (p.y + step * (0.43 + 2.35 * r)) % 1)
+    const baseSpeed = type === 'pcie' ? 0.82 : 0.43
+    if (f > 0) p.x = (p.x + step * (baseSpeed + 2.35 * signal.x)) % 1
+    if (r > 0) p.y = (p.y + step * (baseSpeed + 2.35 * signal.y)) % 1
   }
   return { mesh, update }
 }

@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { activity } from './activity'
+import { activity, advancePhase } from './activity'
 import { Parts, Components, solid, plane } from './geometry'
 import type { GPU, RenderSettings } from '../types'
 import { studio, type Surface } from './palette'
@@ -105,6 +105,7 @@ export function gpuPackage(parts: ReturnType<typeof buildPackage>, id: number) {
   const die = activity('die', id),
     memory = activity('memory', id),
     halo = activity('halo', id)
+  halo.uniforms.dieSize.value.set(parts.dw, parts.dd)
   const glow = plane(parts.dw * 2.12, parts.dd * 2.12, 0.57, halo)
   const indicator = new T.Mesh(new T.BoxGeometry(0.81, 0.038, 0.04), new T.MeshBasicMaterial())
   indicator.position.set(0, 0.264, 1.432)
@@ -154,6 +155,7 @@ export function gpuPackage(parts: ReturnType<typeof buildPackage>, id: number) {
     settings: RenderSettings,
     theme: Surface,
     time: number,
+    dt: number,
     blend: number,
   ) {
     const palette = studio[theme]
@@ -165,12 +167,19 @@ export function gpuPackage(parts: ReturnType<typeof buildPackage>, id: number) {
     for (const mat of [die, memory, halo]) {
       const u = mat.uniforms,
         next = mat === memory ? fill : util
-      u.rate.value = u.rate.value < 0 || next < 0 ? next : T.MathUtils.lerp(u.rate.value, next, blend)
+      u.rate.value = u.rate.value < 0 || next <= 0 ? next : T.MathUtils.lerp(u.rate.value, next, blend)
       u.t.value = time
       u.gain.value = next < 0 ? gain * palette.missingGain : gain
       u.glow.value = settings.glow ? 1 : 0
     }
-    glow.visible = settings.glow && util > 0
+    const memBusy = gpu.memUtil == null ? 0 : T.MathUtils.clamp(gpu.memUtil / 100, 0, 1)
+    const activity = memory.uniforms.memBusy
+    activity.value = memBusy > 0 && fill > 0 ? T.MathUtils.lerp(activity.value, Math.sqrt(memBusy), blend) : 0
+    advancePhase(die, dt, die.uniforms.rate.value)
+    advancePhase(memory, dt, activity.value)
+    halo.uniforms.memBusy.value = activity.value
+    halo.uniforms.bankPhase.value = memory.uniforms.cycle.value
+    glow.visible = settings.glow && (util > 0 || activity.value > 0)
     detail.visible = detailLevel
     metal.material.roughness = palette.roughness
     metal.material.color.setScalar(gain)

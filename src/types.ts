@@ -2,6 +2,7 @@ export type Lang = 'zh' | 'en'
 export type Num = number | null
 export type Metric = 'util' | 'memUsed' | 'power' | 'temp' | 'rx' | 'tx' | 'nvRx' | 'nvTx' | 'memUtil'
 export interface Proc {
+  framework?: 'pytorch' | 'pytorch-autograd' | null
   pid: number
   gpu: number
   user: string | null

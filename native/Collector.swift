@@ -132,6 +132,10 @@ enum ProbeWire {
                 process["gpu"] = gpu
                 process["name"] = name
                 for key in ["user", "command"] { process[key] = (string(record[key]) as Any?) ?? NSNull() }
+                process["framework"] = NSNull()
+                if let hint = record["framework"] as? String, hint == "pytorch" || hint == "pytorch-autograd" {
+                    process["framework"] = hint
+                }
                 accepted.append(process)
             }
             // Incomplete data must never masquerade as "no processes".

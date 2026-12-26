@@ -103,6 +103,13 @@ func verify(_ window: NSWindow, _ web: WKWebView) {
       NSApp.terminate(nil)
       return
     }
+    let startsMeasured = try? await web.evaluateJavaScript(
+      "!!document.querySelector('.overview') && !document.querySelector('.demo') && !document.querySelector('.host .online')"
+    )
+    guard startsMeasured as? Bool == true else { print("FAIL · unexpected startup source"); exit(1) }
+    log += "PASS · desktop opened offline without DEMO or SSH login\n"
+    await run("document.querySelector('.mode').click()")
+    await wait(0.5)
     await run("document.querySelector('[data-prefs]').click()")
     await choose("system")
     NSApp.appearance = NSAppearance(named: .aqua)

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
-import { ChevronLeft, ChevronRight, FileUp, RotateCcw, Search, X } from 'lucide-react'
+import { ChartGantt, ChevronLeft, ChevronRight, FileUp, Play, RotateCcw, Search, X } from 'lucide-react'
 import type { Lang } from '../types'
 import { useTheme } from '../theme'
 import { Empty } from './shared'
 import { importTrace, overlap } from './traceParser'
 import type { EventKind, Span, TraceData } from './traceParser'
+import TracePlayback from './TracePlayback'
 import './trace.css'
 
 const eventColors = {
@@ -245,6 +246,7 @@ function TraceResult({ data, lang }: { data: TraceData; lang: Lang }) {
   const [device, setDevice] = useState('')
   const [q, setQuery] = useState('')
   const [selection, setSelection] = useState<Span>()
+  const [playback, setPlayback] = useState(false)
   const [range, setRange] = useState<Range>([0, data.duration])
   const [page, setPage] = useState(0)
   const ranks = useMemo(() => names(data.events, 'rank'), [data])
@@ -274,9 +276,29 @@ function TraceResult({ data, lang }: { data: TraceData; lang: Lang }) {
     setRange(next)
     reset()
   }
-  return (
+  function inspect(event: Span) {
+    let index = filtered.indexOf(event)
+    if (index === -1) {
+      setQuery('')
+      index = group.indexOf(event)
+    }
+    setPage(Math.floor(index / pageSize))
+    setSelection(event)
+    setPlayback(false)
+  }
+  const toolbar = (
     <>
       <div className="vx-tools">
+        <div className="vx-segment">
+          <button type="button" aria-pressed={!playback} onClick={() => setPlayback(false)}>
+            <ChartGantt size={14} />
+            {z ? '事件分析' : 'Events'}
+          </button>
+          <button type="button" aria-pressed={playback} onClick={() => setPlayback(true)}>
+            <Play size={13} />
+            {z ? '训练回放' : 'Training playback'}
+          </button>
+        </div>
         <select
           aria-label="Rank"
           value={rank}
@@ -349,6 +371,28 @@ function TraceResult({ data, lang }: { data: TraceData; lang: Lang }) {
           ? '仅对同一 Rank、进程、设备内可识别的计算与通信 kernel 分别取并集，再按通信时长汇总。信息不足时留空。跨机时钟未经对齐。'
           : 'Union of identified compute and communication kernels per rank, process and device. Weighted by comparable communication time. Clocks across hosts are not aligned.'}
       </p>
+    </>
+  )
+  if (playback) {
+    return (
+      <>
+        {toolbar}
+        <TracePlayback
+          key={JSON.stringify([rank, device, start, end])}
+          events={group}
+          range={range}
+          selection={selection}
+          colors={colors}
+          formatTime={time}
+          lang={lang}
+          inspect={inspect}
+        />
+      </>
+    )
+  }
+  return (
+    <>
+      {toolbar}
       {filtered.length > 0 ? (
         <Tracks
           events={filtered}
@@ -356,10 +400,7 @@ function TraceResult({ data, lang }: { data: TraceData; lang: Lang }) {
           range={range}
           setRange={zoom}
           lang={lang}
-          onSelect={(event) => {
-            setSelection(event)
-            setPage(Math.floor(filtered.indexOf(event) / pageSize))
-          }}
+          onSelect={inspect}
         />
       ) : (
         <div className="vx-blank">

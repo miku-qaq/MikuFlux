@@ -171,6 +171,48 @@ try {
       })
       await sync({ camera: { id: 32, action: 'reset' }, settings: { ...props.settings, reduced: true } })
     }
+    // Local fixtures exercise real-provider UI semantics without connecting.
+    const telemetry = {
+      ...demoSample(servers[1], 4, 'compute', 1712345025000),
+      source: 'SyntheticFixture',
+      demo: false,
+      links: [],
+      processes: [
+        { gpu: 0, pid: 203 },
+        { gpu: 0, pid: 203 },
+        { gpu: 0, pid: 334 },
+      ],
+    }
+    await checkThemes('GPU process labels', { sample: telemetry })
+    await sync({ sample: telemetry })
+    const tags = [...root.querySelectorAll('.mf-chip-tag')]
+    if (
+      !tags[0]?.textContent.includes('进程 2') ||
+      !tags[0]?.textContent.includes('显存') ||
+      tags[0]?.querySelector('span:last-child')?.textContent !== telemetry.gpus[0].util + '%' ||
+      tags[1]?.textContent.includes('进程')
+    )
+      faults.push('GPU task association or utilization wrong')
+    await sync({ sample: { ...telemetry, processes: null } })
+    if (tags.some((tag) => tag.textContent.includes('进程'))) faults.push('Stale task badge')
+
+    const { flow } = await import('/src/twin/flow.ts')
+    const bus = flow({ x: 0, z: 0 }, { x: 1, z: 0 }, 'pcie')
+    const { phase, traffic } = bus.mesh.material.uniforms
+    const before = phase.value.clone()
+    bus.update(377, null, 1 / 60, true)
+    if (phase.value.x === before.x || phase.value.y !== before.y || traffic.value.y !== 0)
+      faults.push('TX activity changed a missing RX lane')
+    const tx = phase.value.clone()
+    bus.update(0, 298, 1 / 60, true)
+    if (phase.value.x !== tx.x || phase.value.y === tx.y || traffic.value.x !== 0)
+      faults.push('RX activity changed a zero TX lane')
+    const rx = phase.value.clone()
+    bus.update(null, 0, 1 / 60, true)
+    if (!phase.value.equals(rx) || traffic.value.lengthSq() !== 0)
+      faults.push('Activity on missing or idle lanes')
+    bus.mesh.geometry.dispose()
+    bus.mesh.material.dispose()
     await checkThemes('HBM', {})
     await checkThemes('missing', { sample: missing })
     await checkThemes('focus', { focused: true })

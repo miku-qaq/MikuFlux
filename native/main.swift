@@ -297,6 +297,15 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
     switch type {
     case "ready":
       send(["type": "aliases", "aliases": collector.aliases()])
+    case "recent":
+      let aliases = collector.aliases()
+      let now = Int(Date().timeIntervalSince1970 * 1000)
+      let hours = min(720, max(1, data["hours"] as? Int ?? 24))
+      withStore { [weak self] db in
+        if let last = try db.recent(aliases: aliases, since: now - hours * 3_600_000, now: now) {
+          self?.send(["type": "recent", "host": last.host, "ts": last.ts])
+        }
+      }
     case "appearance":
       guard let name = data["mode"] as? String, let mode = AppearanceMode(rawValue: name),
         mode != appearanceMode

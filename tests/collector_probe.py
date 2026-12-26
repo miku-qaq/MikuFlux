@@ -1,5 +1,7 @@
 """Synthetic parser and counter fixtures. Does not connect to a server."""
 import ast
+from contextlib import contextmanager
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -169,6 +171,120 @@ class AscendTests(unittest.TestCase):
         self.assertIsNone(gpus[1]["memUsed"])
         self.assertIsNone(procs)
         self.assertEqual(probe.parse_ascend(None), ([], None))
+
+
+class FrameworkTests(unittest.TestCase):
+    """No procfs or PyTorch dependency: task entries are local synthetic fixtures."""
+
+    @staticmethod
+    def record(pid=42, gpu=0, started=100):
+        row = probe.ProcessRecord(pid=pid, gpu=gpu, name="python3")
+        row.started = started
+        return row
+
+    @staticmethod
+    @contextmanager
+    def tasks(path, count):
+        yield (Record(name=str(n), path=path + "/" + str(n)) for n in range(count))
+
+    def scan(self, names):
+        scanner = probe.FrameworkHints()
+        records = [self.record(), self.record(gpu=1)]
+
+        def task_name(path):
+            self.assertRegex(path, r"^/proc/42/task/[0-9]+/comm$")
+            return names[int(path.split("/")[-2])]
+
+        with patch.object(probe.os, "scandir", side_effect=lambda path: self.tasks(path, len(names))) as dirs, \
+             patch.object(probe, "start_ticks", return_value=100), \
+             patch.object(probe, "read", side_effect=task_name) as reads:
+            scanner.annotate(records)
+            dirs.assert_called_once_with("/proc/42/task")
+            self.assertLessEqual(reads.call_count, probe.FrameworkHints.MAX_THREADS)
+        self.assertEqual(records[0]["framework"], records[1]["framework"])
+        self.assertNotIn("started", json.dumps(records))
+        self.assertNotIn("pt_", json.dumps(records))
+        return records[0]["framework"]
+
+    def test_exact_markers_and_priority(self):
+        self.assertEqual(self.scan(["pt_main_thread"]), "pytorch")
+        self.assertEqual(self.scan(["pt_main_thread", "pt_autograd_12"]), "pytorch-autograd")
+        self.assertEqual(self.scan(["pt_autograd_0"]), "pytorch-autograd")
+        self.assertIsNone(self.scan(["train", "python3", "autograd", "torchrun", "pt_autograd_",
+                                     "pt_autograd_1x", "not_pt_main_thread", "pt_autograd_-1"]))
+        self.assertIsNone(self.scan(["worker"] * probe.FrameworkHints.MAX_THREADS + ["pt_autograd_0"]))
+
+    def test_access_and_identity(self):
+        scanner = probe.FrameworkHints()
+        with patch.object(probe.os, "scandir", side_effect=PermissionError()) as dirs, \
+             patch.object(probe, "start_ticks", return_value=100):
+            invisible = self.record(started=None)
+            scanner.annotate([invisible])
+            self.assertIsNone(invisible["framework"])
+            self.assertIsNone(scanner.classify(42, 33))
+            dirs.assert_not_called()
+            self.assertIsNone(scanner.classify(42, 100))
+            dirs.assert_called_once_with("/proc/42/task")
+        with patch.object(probe.os, "scandir", return_value=self.tasks("/proc/42/task", 1)), \
+             patch.object(probe, "start_ticks", side_effect=[100, 101]), \
+             patch.object(probe, "read", return_value="pt_autograd_0"):
+            self.assertIsNone(scanner.classify(42, 100))
+
+    def test_cache_expiry_pid_reuse_and_process_gaps(self):
+        scanner = probe.FrameworkHints()
+        row = self.record()
+        replacement = self.record(started=200)
+        with patch.object(probe.time, "monotonic", side_effect=[1, 2, 3, 6, 7, 8, 11]), \
+             patch.object(scanner, "classify", side_effect=["pytorch", "pytorch-autograd", None]) as scan:
+            scanner.annotate([row])
+            scanner.annotate([row])
+            self.assertEqual(row["framework"], "pytorch")
+            scanner.annotate([replacement])
+            self.assertIsNone(replacement["framework"])
+            scan.assert_called_once_with(42, 100)
+            scanner.annotate([replacement])
+            self.assertEqual(replacement["framework"], "pytorch-autograd")
+            scanner.annotate(None)
+            scanner.annotate([replacement])
+            self.assertIsNone(replacement["framework"])
+            scanner.annotate([replacement])
+            self.assertIsNone(replacement["framework"])
+            self.assertEqual(scan.call_count, 3)
+
+    def test_pid_budget_rotates(self):
+        scanner = probe.FrameworkHints()
+        rows = [self.record(pid=i + 1) for i in range(scanner.MAX_PIDS + 1)]
+        with patch.object(probe.time, "monotonic", side_effect=[0, 5]), \
+             patch.object(scanner, "classify", return_value="pytorch") as scan:
+            scanner.annotate(rows)
+            self.assertEqual(scan.call_count, scanner.MAX_PIDS)
+            self.assertIsNone(rows[-1]["framework"])
+            scanner.annotate(rows)
+            self.assertEqual(rows[-1]["framework"], "pytorch")
+            self.assertTrue(all(row["framework"] == "pytorch" for row in rows))
+
+    def test_wire_payload(self):
+        # Field 22 after a process name containing spaces and a closing parenthesis.
+        stat = "42 (test ) name) S " + ("0 " * 18) + "12345 0"
+        with patch.object(probe, "read", return_value=stat):
+            self.assertEqual(probe.start_ticks(42), 12345)
+            self.assertIsNone(probe.start_ticks(43))
+        provider = probe.DeviceProvider()
+        provider.sample = lambda: ([probe.device(0, "example", "NVIDIA")], [self.record()], [])
+        stdout = StringIO()
+        with patch.object(probe, "discover", return_value=provider), \
+             patch.object(probe.SystemProvider, "sample", return_value=None), \
+             patch.object(probe, "start_ticks", return_value=100), \
+             patch.object(probe.os, "scandir", return_value=self.tasks("/proc/42/task", 1)), \
+             patch.object(probe, "read", return_value="pt_autograd_4"), \
+             patch.object(probe, "username", return_value=None), \
+             patch.object(probe.select, "select", return_value=([object()], [], [])), \
+             patch.object(probe.sys, "argv", ["probe", "1"]), \
+             patch.object(probe.sys, "stdout", stdout):
+            probe.main()
+        frame = json.loads(stdout.getvalue()[4:])
+        self.assertEqual(frame["processes"][0], dict(pid=42, gpu=0, name="python3", framework="pytorch-autograd"))
+        self.assertNotIn("pt_autograd_4", stdout.getvalue())
 
 
 class SystemTests(unittest.TestCase):
