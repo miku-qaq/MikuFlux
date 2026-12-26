@@ -1,0 +1,12 @@
+PASS DEMO startup and export isolated from host aliases, history and notifications
+PASS Switch to SSH does not connect or accept unsolicited samples
+PASS Two explicit connections with independent samples and menu average
+PASS Pause freezes 3D, inspector and timeline while the collector accepts newer data
+PASS Chunked history ignores stale requests and other hosts. CSV and JSON redact commands
+PASS Historical nulls and missing intervals remain empty in all dependent views
+PASS Disconnected timeline does not label a prior sample as live
+PASS Recovery after transport failure does not report a false PID exit
+PASS Positive control for a real transition in successive known process lists
+PASS Explicit disconnect drops late samples and the stale timer clears idle transport data
+PASS DEMO closes active collectors and switching back does not reconnect
+Chrome 159.0.8154.113 · 11 groups passed · desktop stub only

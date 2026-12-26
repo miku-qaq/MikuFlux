@@ -1,0 +1,92 @@
+{
+  "version": "159.0.8154.113",
+  "sizes": [
+    {
+      "width": 1440,
+      "height": 900,
+      "stage": [
+        920.171875,
+        635
+      ],
+      "visible": 4,
+      "clipped": 0,
+      "collisions": 0,
+      "overflow": []
+    },
+    {
+      "width": 1280,
+      "height": 800,
+      "stage": [
+        798,
+        564
+      ],
+      "visible": 4,
+      "clipped": 0,
+      "collisions": 0,
+      "overflow": []
+    },
+    {
+      "width": 1512,
+      "height": 982,
+      "stage": [
+        966.1875,
+        698.140625
+      ],
+      "visible": 4,
+      "clipped": 0,
+      "collisions": 0,
+      "overflow": []
+    },
+    {
+      "width": 1728,
+      "height": 1117,
+      "stage": [
+        1168,
+        819
+      ],
+      "visible": 4,
+      "clipped": 0,
+      "collisions": 0,
+      "overflow": []
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "stage": [
+        1360,
+        782
+      ],
+      "visible": 4,
+      "clipped": 0,
+      "collisions": 0,
+      "overflow": []
+    },
+    {
+      "width": 760,
+      "height": 540,
+      "stage": [
+        695,
+        342
+      ],
+      "visible": 4,
+      "clipped": 0,
+      "collisions": 0,
+      "overflow": []
+    },
+    {
+      "width": 1080,
+      "height": 720,
+      "stage": [
+        735,
+        492
+      ],
+      "visible": 4,
+      "clipped": 0,
+      "collisions": 0,
+      "overflow": []
+    }
+  ],
+  "failed": [],
+  "synced": true,
+  "fullscreen": true
+}

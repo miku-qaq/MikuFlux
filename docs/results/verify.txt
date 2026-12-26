@@ -1,0 +1,244 @@
+
+> mikuflux@0.1.0 verify
+> bash scripts/verify.sh
+
+
+> mikuflux@0.1.0 test
+> node --experimental-strip-types --test tests/*.test.ts
+
+✔ Chart separates missing points, replacement cards, gaps, future instants, demo and host (1.778833ms)
+✔ Chart retains both temporal extrema, run boundaries and nulls within a single pixel (0.090917ms)
+✔ Process filters preserve zero and missing values and never assume a missing user is the owner (0.200125ms)
+✔ Trace pairs synchronous B/E events per thread, retains rank zero and excludes malformed entries (1.108333ms)
+✔ Overlap unions overlapping windows on a device, excludes CPU launches and unaligned ranks (0.317417ms)
+✔ Trace names are classified from explicit labels only (0.121083ms)
+✔ Trace imports local JSON and gzip with the same semantics (8.400458ms)
+✔ nine scenarios are deterministic with bounded metrics and matched link endpoints (20.245625ms)
+✔ cursor never borrows the future or fills a long gap (0.201291ms)
+✔ unknown is never zero, idle needs complete process information (0.085459ms)
+✔ demo, dropped SSH and missing processes cannot imply exit (0.517125ms)
+✔ thermal hold and cooldown use sample times, reset after a gap (0.159667ms)
+✔ CSV escapes string cells, leaves nulls empty and excludes process commands (0.758375ms)
+✔ timeline breaks transmission paths across missing timestamps and counter changes (0.281458ms)
+ℹ tests 14
+ℹ suites 0
+ℹ pass 14
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 115.747167
+test_missing_fields (__main__.AscendTests.test_missing_fields) ... ok
+test_npu_910 (__main__.AscendTests.test_npu_910) ... ok
+test_cli_fallback (__main__.NvidiaTests.test_cli_fallback) ... ok
+test_nvlink_rates (__main__.NvidiaTests.test_nvlink_rates) ... ok
+test_nvlink_requires_both_endpoints (__main__.NvidiaTests.test_nvlink_requires_both_endpoints) ... ok
+test_nvml (__main__.NvidiaTests.test_nvml) ... ok
+test_parser (__main__.NvidiaTests.test_parser) ... ok
+test_topology_only (__main__.NvidiaTests.test_topology_only) ... ok
+test_underlined_phb_header (__main__.NvidiaTests.test_underlined_phb_header) ... ok
+test_unsupported_never_becomes_zero (__main__.NvidiaTests.test_unsupported_never_becomes_zero) ... ok
+test_uuid_mapping (__main__.NvidiaTests.test_uuid_mapping) ... ok
+test_low_frequency_missing_and_delta (__main__.SystemTests.test_low_frequency_missing_and_delta) ... ok
+test_no_accelerator (__main__.SystemTests.test_no_accelerator) ... ok
+test_probe_grammar (__main__.SystemTests.test_probe_grammar) ... ok
+test_safe_process (__main__.SystemTests.test_safe_process) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.005s
+
+OK
+✓ Alias allow-list, globs, cyclic include, duplicate and option handling
+✓ SSH command boundaries and error classification
+✓ Wire schema, host pinning, missing metrics, unsupported process mappings and malformed input
+✓ Clock skew, stale backlog and out-of-order frames
+✓ Local two-host streaming, interval change, disconnect and stdin probe delivery
+✓ Permanent error redaction, exponential retry and shutdown
+✓ SQLite host isolation, inclusive ranges, duplicate replacement, DEMO rejection and redaction including WAL
+✓ Reopening an existing history
+✓ Time retention, exact cutoff, configuration limits and periodic multi-host cleanup
+✓ Bounded chunked reads and early cancellation
+Capacity trim 11591680 → 8175616 live bytes, 44 → 31 rows
+✓ Capacity retention preserves the newest samples
+✓ Size eviction handles identical timestamps on multiple hosts
+docs/THIRD_PARTY.md · 10 locked packages
+
+> mikuflux@0.1.0 build
+> tsc --noEmit && vite build
+
+vite v8.4.6 building client environment for production...
+transforming...
+✓ 2864 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                      0.88 kB │ gzip:   0.50 kB
+dist/assets/Trace-CmyMF9ht.css       2.10 kB │ gzip:   0.83 kB
+dist/assets/shared-9rx8Jnsi.css      8.91 kB │ gzip:   2.50 kB
+dist/assets/index-Ctq9UKnZ.css      23.64 kB │ gzip:   6.60 kB
+dist/assets/search-Dfnxh-ai.js       0.20 kB │ gzip:   0.18 kB
+dist/assets/shared-DZ90sChF.js       0.89 kB │ gzip:   0.55 kB
+dist/assets/Processes-BGibMKDk.js    4.27 kB │ gzip:   1.96 kB
+dist/assets/Trace-BlbWKmO6.js       15.31 kB │ gzip:   6.71 kB
+dist/assets/Monitor-CmXVIRdJ.js    500.56 kB │ gzip: 169.35 kB
+dist/assets/index-B6do8ZVm.js      875.15 kB │ gzip: 247.92 kB
+
+[MODULE_LEVEL_DIRECTIVE] The semantics of the module level directive "use client" in "node_modules/lucide-react/dist/esm/context.mjs" may not be preserved when bundling.
+   ╭─[ node_modules/lucide-react/dist/esm/context.mjs:2:1 ]
+   │
+ 2 │ "use client";
+   │ ──────┬──────
+   │       ╰──────── module level directive may not be preserved
+   │
+   │ Help: For more information, see https://rolldown.rs/in-depth/directives#other-directives
+───╯
+
+[MODULE_LEVEL_DIRECTIVE] The semantics of the module level directive "use client" in "node_modules/lucide-react/dist/esm/Icon.mjs" may not be preserved when bundling.
+   ╭─[ node_modules/lucide-react/dist/esm/Icon.mjs:2:1 ]
+   │
+ 2 │ "use client";
+   │ ──────┬──────
+   │       ╰──────── module level directive may not be preserved
+   │
+   │ Help: For more information, see https://rolldown.rs/in-depth/directives#other-directives
+───╯
+
+✓ built in 246ms
+{
+  version: '159.0.8154.113',
+  sizes: [
+    {
+      width: 1440,
+      height: 900,
+      stage: [Array],
+      visible: 4,
+      clipped: 0,
+      collisions: 0,
+      overflow: []
+    },
+    {
+      width: 1280,
+      height: 800,
+      stage: [Array],
+      visible: 4,
+      clipped: 0,
+      collisions: 0,
+      overflow: []
+    },
+    {
+      width: 1512,
+      height: 982,
+      stage: [Array],
+      visible: 4,
+      clipped: 0,
+      collisions: 0,
+      overflow: []
+    },
+    {
+      width: 1728,
+      height: 1117,
+      stage: [Array],
+      visible: 4,
+      clipped: 0,
+      collisions: 0,
+      overflow: []
+    },
+    {
+      width: 1920,
+      height: 1080,
+      stage: [Array],
+      visible: 4,
+      clipped: 0,
+      collisions: 0,
+      overflow: []
+    },
+    {
+      width: 760,
+      height: 540,
+      stage: [Array],
+      visible: 4,
+      clipped: 0,
+      collisions: 0,
+      overflow: []
+    },
+    {
+      width: 1080,
+      height: 720,
+      stage: [Array],
+      visible: 4,
+      clipped: 0,
+      collisions: 0,
+      overflow: []
+    }
+  ],
+  failed: [],
+  synced: true,
+  fullscreen: true
+}
+PASS · old preferences, first paint and six light window sizes
+PASS · system changes, overrides, keyboard, paused cursor, GPU focus and WebGL canvas
+PASS · Chinese/English, light, dark and system reload, persisted unrelated settings
+PASS · chart, bitmap colors, metric, hidden series and zoom
+PASS · process search, GPU filter, only mine and expanded command
+PASS · imported trace, canvas colors, selected span, rank and time range
+Chrome 159.0.8154.113 · appearance follows browser media · output build/theme-views
+PASS DEMO startup and export isolated from host aliases, history and notifications
+PASS Switch to SSH does not connect or accept unsolicited samples
+PASS Two explicit connections with independent samples and menu average
+PASS Pause freezes 3D, inspector and timeline while the collector accepts newer data
+PASS Chunked history ignores stale requests and other hosts. CSV and JSON redact commands
+PASS Historical nulls and missing intervals remain empty in all dependent views
+PASS Disconnected timeline does not label a prior sample as live
+PASS Recovery after transport failure does not report a false PID exit
+PASS Positive control for a real transition in successive known process lists
+PASS Explicit disconnect drops late samples and the stale timer clears idle transport data
+PASS DEMO closes active collectors and switching back does not reconnect
+Chrome 159.0.8154.113 · 11 groups passed · desktop stub only
+Chrome 159.0.8154.113 900×620 @2x Balanced
+Theme hot switches, stable camera and labels [
+  { name: 'HBM', toggles: 4, webglAllocations: 0, minContrast: '6.17' },
+  {
+    name: 'missing',
+    toggles: 4,
+    webglAllocations: 0,
+    minContrast: '6.13'
+  },
+  {
+    name: 'focus',
+    toggles: 4,
+    webglAllocations: 0,
+    minContrast: '6.17'
+  },
+  {
+    name: 'GDDR pressure',
+    toggles: 4,
+    webglAllocations: 0,
+    minContrast: '5.65'
+  },
+  {
+    name: 'idle',
+    toggles: 4,
+    webglAllocations: 0,
+    minContrast: '6.34'
+  },
+  {
+    name: 'cluster',
+    toggles: 4,
+    webglAllocations: 0,
+    minContrast: '6.37'
+  }
+]
+FPS windows (light) {
+  '4': [ 60, 60, 60 ],
+  '8': [ 60, 60, 60, 60 ],
+  cluster: [ 60, 60, 60, 60 ]
+}
+Initial WebGL allocations {
+  Texture: 14,
+  Framebuffer: 46,
+  Buffer: 147,
+  Program: 15,
+  Shader: 0,
+  VertexArray: 47,
+  labels: 4
+}
+5 topology cycles passed. Context lost on disposal.

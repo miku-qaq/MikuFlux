@@ -1,0 +1,552 @@
+.vx-root {
+  --vx-surface: var(--bg);
+  --vx-control: var(--panel);
+  --vx-accent: #39c5bb;
+  --vx-table-head: var(--panel);
+  --vx-selected: color-mix(in srgb, var(--vx-accent) 5%, var(--vx-surface));
+  --vx-hover: color-mix(in srgb, #7894a4 7%, var(--vx-surface));
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  container-type: inline-size;
+  padding: 21px 24px;
+  color: var(--text);
+  background: var(--vx-surface);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  text-align: left;
+  scrollbar-color: var(--line) transparent;
+}
+html[data-theme='light'] .vx-root {
+  --vx-surface: var(--panel);
+  --vx-accent: var(--teal);
+  --vx-table-head: var(--bg);
+  --vx-selected: color-mix(in srgb, var(--teal) 6%, var(--vx-surface));
+  --vx-hover: color-mix(in srgb, var(--muted) 6%, var(--vx-surface));
+}
+html[data-theme='light'] .vx-root,
+html[data-theme='light'] .vx-root :is(.vx-scroll, .vx-tracks) {
+  scrollbar-color: color-mix(in srgb, var(--dim) 54%, transparent) transparent;
+}
+.vx-root button,
+.vx-root select {
+  cursor: pointer;
+}
+.vx-root :is(button, select, input):disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.vx-root :is(button, select):focus-visible,
+.vx-root .vx-query:focus-within {
+  outline: 1px solid var(--teal);
+  outline-offset: 2px;
+}
+.vx-root .vx-query input:focus-visible {
+  outline: 0;
+}
+.vx-root :is(button, select, input) {
+  font-size: inherit;
+}
+.vx-header,
+.vx-source,
+.vx-tools,
+.vx-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+}
+.vx-header {
+  gap: 14px;
+  margin: 0 0 17px;
+}
+.vx-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 560;
+  letter-spacing: -0.2px;
+}
+.vx-header h2 span {
+  margin-left: 5px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 450;
+}
+.vx-source {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+.vx-source time,
+.vx-foot span:first-child {
+  font-family: var(--mono);
+  user-select: text;
+}
+.vx-tools {
+  gap: 8px;
+}
+.vx-root :is(.vx-query, .vx-btn, select),
+.vx-segment {
+  min-height: 31px;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--muted);
+  background: var(--vx-control);
+}
+.vx-root :is(.vx-query, .vx-btn) {
+  padding: 0 11px;
+  gap: 6px;
+}
+.vx-root .vx-icon {
+  justify-content: center;
+  width: 31px;
+  padding: 0;
+}
+.vx-root select {
+  color: var(--text);
+  padding: 0 8px;
+  max-width: min(210px, 100%);
+  appearance: auto;
+}
+.vx-root select option {
+  color: var(--text);
+  background: var(--panel);
+}
+.vx-query {
+  flex: 1 1 225px;
+  max-width: 420px;
+  min-width: 130px;
+}
+.vx-query input {
+  color: var(--text);
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+}
+.vx-query input::placeholder {
+  color: var(--muted);
+}
+.vx-segment {
+  padding: 2px;
+  gap: 1px;
+}
+.vx-segment button {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  padding: 0 10px;
+  height: 25px;
+  border-radius: 5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.vx-root .vx-btn:hover:not(:disabled),
+.vx-segment button:hover,
+.vx-root select:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--raised);
+}
+.vx-root .vx-btn[aria-pressed='true'],
+.vx-segment button[aria-pressed='true'] {
+  color: var(--teal);
+  background: color-mix(in srgb, var(--vx-accent) 10%, var(--vx-control));
+}
+.vx-scroll {
+  overflow: auto;
+  margin: 15px 0 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.vx-table {
+  width: 100%;
+  text-align: right;
+  white-space: nowrap;
+  border-collapse: collapse;
+}
+.vx-table th {
+  font-family: inherit;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 450;
+  background: var(--vx-table-head);
+}
+.vx-table td {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 400;
+  user-select: text;
+}
+.vx-table :is(td, th) {
+  padding: 12px 11px;
+  line-height: 1.4;
+}
+.vx-table :is(td, th):is(:first-child, :nth-child(2)),
+.vx-procs :is(td, th):not(:nth-child(5), :nth-child(6)) {
+  text-align: left;
+}
+.vx-table :is(th, td):is(:first-child, :last-child) {
+  padding-inline: 13px;
+}
+.vx-table small {
+  display: block;
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+.vx-table td small {
+  font-family: var(--mono);
+}
+.vx-table tr + tr {
+  border-top: 1px solid color-mix(in srgb, var(--line) 77%, transparent);
+}
+.vx-table tr[data-selected='true'] {
+  background: var(--vx-selected);
+}
+.vx-table tr:hover {
+  background: var(--vx-hover);
+}
+.vx-table :is(th, td):first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+}
+.vx-table td:first-child {
+  background: var(--vx-surface);
+}
+.vx-table tr[data-selected='true'] td:first-child {
+  background: var(--vx-selected);
+}
+.vx-table tr:hover td:first-child {
+  background: var(--vx-hover);
+}
+.vx-table td.vx-copy {
+  max-width: 175px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: inherit;
+}
+.vx-root .vx-device {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--teal);
+  font-family: var(--mono);
+  letter-spacing: -0.25px;
+  font-size: 12px;
+  font-weight: 550;
+}
+.vx-root .vx-device svg {
+  opacity: 0.7;
+}
+.vx-root .vx-device:hover,
+.vx-root .vx-device:hover svg {
+  opacity: 1;
+  color: var(--text);
+}
+.vx-meter {
+  background: var(--line);
+  margin: 7px 0 5px;
+  height: 4px;
+  border-radius: 2px;
+}
+.vx-meter i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+}
+.vx-root .vx-empty,
+.vx-empty {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 9px;
+  height: 100%;
+  min-height: 85px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.vx-procs td {
+  height: 53px;
+}
+.vx-procs th button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.vx-procs th button:hover {
+  color: var(--text);
+}
+.vx-command {
+  display: flex;
+  align-items: baseline;
+  text-align: left;
+  gap: 4px;
+  color: var(--muted);
+}
+.vx-command:hover {
+  color: var(--text);
+}
+.vx-command svg {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 2px;
+}
+.vx-command span {
+  width: clamp(145px, 24cqw, 480px);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: text;
+}
+.vx-command[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.vx-command[aria-expanded='true'] span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.vx-note {
+  color: var(--muted);
+  line-height: 1.65;
+  margin: 14px 0;
+  font-size: 11.5px;
+}
+.vx-monitor {
+  display: flex;
+  flex-direction: column;
+}
+.vx-monitor > * {
+  flex-shrink: 0;
+}
+.vx-monitor .vx-scroll {
+  margin: 0;
+}
+.vx-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(295px, 100%), 1fr));
+  gap: 12px;
+}
+@container (min-width: 602px) and (max-width: 1215px) {
+  .vx-cards:is([data-count='4'], [data-count='8']) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (min-width: 1216px) {
+  .vx-cards:is([data-count='4'], [data-count='8']) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.vx-card {
+  padding: 17px;
+  background: var(--panel);
+  border-radius: 9px;
+  border: 1px solid var(--line);
+}
+.vx-card[data-selected='true'] {
+  border-color: color-mix(in srgb, var(--vx-accent) 52%, transparent);
+}
+.vx-identity,
+.vx-card dl > div:not(.vx-meter),
+.vx-task {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  justify-content: space-between;
+}
+.vx-identity {
+  justify-content: flex-start;
+  align-items: center;
+}
+.vx-identity button {
+  flex-shrink: 0;
+}
+.vx-identity h3 {
+  font-size: 13px;
+  font-weight: 520;
+  margin: 0;
+}
+.vx-uuid {
+  margin-top: 7px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  font: 11px var(--mono);
+  user-select: text;
+}
+.vx-card dl {
+  margin: 14px 0 0;
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+}
+.vx-card dl > div:not(.vx-meter),
+.vx-task {
+  padding-top: 9px;
+}
+.vx-card dt,
+.vx-task span {
+  color: var(--muted);
+}
+.vx-card dd,
+.vx-task {
+  margin: 0;
+  font-family: var(--mono);
+  user-select: text;
+  white-space: nowrap;
+}
+.vx-task span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vx-chart {
+  flex: 1 0 auto;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  padding-top: 20px;
+}
+.vx-chart.vx-expanded {
+  padding-top: 2px;
+}
+.vx-chart > .vx-tools {
+  margin-bottom: 5px;
+}
+.vx-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 0 6px;
+}
+.vx-legend button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  padding: 4px 0;
+}
+.vx-legend button:hover {
+  color: var(--text);
+}
+.vx-legend button[aria-pressed='false'] {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.vx-legend i,
+.vx-dot {
+  display: inline-block;
+  height: 7px;
+  width: 7px;
+  border-radius: 50%;
+}
+.vx-presets {
+  margin-left: auto;
+}
+.vx-presets button {
+  padding-inline: 8px;
+  font-size: 11px;
+}
+.vx-plot {
+  flex: 1 0 214px;
+  position: relative;
+  min-height: 214px;
+  touch-action: none;
+  cursor: crosshair;
+}
+.vx-chart-target,
+.vx-plot .vx-empty {
+  position: absolute;
+  inset: 0;
+}
+.vx-plot .vx-empty {
+  pointer-events: none;
+}
+.vx-brush {
+  position: absolute;
+  top: 19px;
+  bottom: 33px;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--vx-accent) 14%, transparent);
+  border-inline: 1px solid var(--teal);
+}
+.vx-foot {
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+@container (max-width: 1040px) {
+  .vx-gpus :is(th, td) {
+    padding-inline: 8px;
+  }
+  .vx-gpus td {
+    font-size: 11px;
+  }
+  .vx-gpus td.vx-copy {
+    max-width: 120px;
+  }
+  .vx-gpus th {
+    font-size: 10.5px;
+  }
+}
+@container (max-width: 870px) {
+  .vx-procs :is(td, th) {
+    padding-inline: 7px;
+  }
+  .vx-gpus,
+  .vx-gpus tbody {
+    display: block;
+  }
+  .vx-gpus thead {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+  .vx-gpus tbody tr {
+    display: grid;
+    grid-template-columns: 0.8fr 1.24fr 1.22fr 1.3fr 1.07fr;
+    min-width: 600px;
+    padding-block: 5px;
+  }
+  .vx-gpus td[data-label] {
+    padding: 6px 8px;
+    text-align: left;
+    position: static;
+  }
+  .vx-gpus td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font: 10.5px/1.5 system-ui;
+    margin-bottom: 3px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .vx-gpus td:last-child small {
+    display: inline;
+    padding-left: 5px;
+  }
+  .vx-gpus td:last-child small::before {
+    content: '/ ';
+  }
+  .vx-gpus .vx-meter {
+    margin-top: 6px;
+  }
+}
+@container (max-width: 530px) {
+  .vx-header {
+    gap: 10px;
+  }
+  .vx-header .vx-source {
+    width: 100%;
+  }
+  .vx-legend {
+    order: 2;
+    margin-left: 0;
+    width: 100%;
+  }
+}

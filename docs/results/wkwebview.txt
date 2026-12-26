@@ -1,0 +1,32 @@
+appearance PASS expected=system/system/light/light/light observed=system/system/light/light/light native=true saved=system
+appearance PASS expected=system/system/light/light/light observed=system/system/light/light/light native=true saved=system
+appearance PASS expected=system/system/dark/dark/dark observed=system/system/dark/dark/dark native=true saved=system
+appearance PASS expected=light/light/light/light/dark observed=light/light/light/light/dark native=true saved=light
+settings-light {"w":1440,"h":900,"dpr":2,"webgl2":true,"fps":"51 FPS","errors":[],"focus":true,"dsize":1564,"selected":"GPU 0"}
+60 FPS
+60 FPS
+60 FPS
+60 FPS
+desktop-light {"w":1440,"h":900,"dpr":2,"webgl2":true,"fps":"60 FPS","errors":[],"focus":true,"dsize":1564,"selected":"GPU 0"}
+monitor-light {"w":1440,"h":900,"dpr":2,"webgl2":false,"errors":[],"focus":true,"dsize":2350}
+appearance PASS expected=dark/dark/dark/dark/light observed=dark/dark/dark/dark/light native=true saved=dark
+settings-dark {"w":1440,"h":900,"dpr":2,"webgl2":true,"fps":"60 FPS","errors":[],"focus":true,"dsize":1564,"selected":"GPU 0"}
+60 FPS
+60 FPS
+60 FPS
+60 FPS
+desktop {"w":1440,"h":900,"dpr":2,"webgl2":true,"fps":"60 FPS","errors":[],"focus":true,"dsize":1564,"selected":"GPU 0"}
+60 FPS
+60 FPS
+60 FPS
+60 FPS
+focus {"w":1440,"h":900,"dpr":2,"webgl2":true,"fps":"60 FPS","errors":[],"focus":true,"dsize":1564,"selected":"GPU 0"}
+monitor {"w":1440,"h":900,"dpr":2,"webgl2":false,"errors":[],"focus":true,"dsize":2350}
+60 FPS
+60 FPS
+60 FPS
+60 FPS
+eight {"w":1440,"h":900,"dpr":2,"webgl2":true,"fps":"60 FPS","errors":[],"focus":true,"dsize":1564,"selected":"GPU 0"}
+appearance PASS expected=system/system/light/light/light observed=system/system/light/light/light native=true saved=system
+appearance PASS expected=system/system/light/light/light observed=system/system/light/light/light native=true saved=system
+{"online":0}

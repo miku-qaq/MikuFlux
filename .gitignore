@@ -1,0 +1,33 @@
+node_modules/
+dist/
+build/
+.DS_Store
+*.log
+__pycache__/
+
+# Local tool settings, secrets and signing material
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.p8
+*.key
+*.mobileprovision
+xcuserdata/
+*.xcuserstate
+DerivedData/
+
+# Private monitoring data and recordings stay on the collecting Mac
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.trace
+*.trace.json
+*.trace.json.gz
+*.mp4
+*.mov
+/docs/live-test.md
+/docs/results/appearance-replay.txt
+/docs/screenshots/A6000-*.png

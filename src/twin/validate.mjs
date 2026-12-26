@@ -1,0 +1,230 @@
+// Run from the project root. Everything here uses local synthetic fixtures.
+// Vite serves an empty harness page, so the desktop bridge is never started.
+import { strict as assert } from 'node:assert'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { chromium } from 'playwright-core'
+import { createServer } from 'vite'
+
+const cacheDir = await mkdtemp(join(tmpdir(), 'mikuflux-webgl-'))
+let server, browser
+try {
+  server = await createServer({
+    configFile: false,
+    cacheDir,
+    server: { host: '127.0.0.1', port: 0, hmr: false },
+    plugins: [
+      {
+        name: 'twin-test-page',
+        configureServer(s) {
+          s.middlewares.use((req, res, next) => {
+            if (req.url !== '/__twin') return next()
+            res.setHeader('Content-Type', 'text/html')
+            res.end(
+              '<!doctype html><meta charset="UTF-8"><style>body{margin:0}main{position:absolute;inset:0}</style><main></main>',
+            )
+          })
+        },
+      },
+    ],
+  })
+  await server.listen()
+  browser = await chromium.launch({ channel: 'chrome', headless: true })
+  const page = await browser.newPage({ viewport: { width: 900, height: 620 }, deviceScaleFactor: 2 })
+  const faults = []
+  page.on('pageerror', (e) => faults.push(e.message))
+  page.on('console', (e) => {
+    if (e.type() === 'error' && !e.text().includes('404')) faults.push(e.text())
+  })
+  await page.goto('http://127.0.0.1:' + server.httpServer.address().port + '/__twin')
+  const result = await page.evaluate(async () => {
+    const { engine } = await import('/src/twin/engine.ts')
+    const { demoSample, servers } = await import('/src/demo.ts')
+    const prototype = WebGL2RenderingContext.prototype
+    const live = {}
+    let allocations = 0
+    for (const k of [
+      'Buffer',
+      'Shader',
+      'Texture',
+      'Program',
+      'Framebuffer',
+      'Renderbuffer',
+      'VertexArray',
+    ]) {
+      const refs = new Set()
+      for (const method of ['create', 'delete']) {
+        const original = prototype[method + k]
+        prototype[method + k] = function (...args) {
+          const out = original.apply(this, args)
+          if (method === 'create') {
+            refs.add(out)
+            allocations++
+          } else refs.delete(args[0])
+          live[k] = refs.size
+          return out
+        }
+      }
+    }
+    const frames = [],
+      stats = {},
+      faults = []
+    const root = document.querySelector('main')
+    const wait = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const props = {
+      lang: 'zh',
+      theme: 'dark',
+      selected: 0,
+      focused: false,
+      cluster: false,
+      orbit: false,
+      ortho: false,
+      sample: demoSample(servers[0], 4, 'moe', 1712345025000),
+      hosts: servers.map((name, i) => ({
+        name,
+        status: 'online',
+        sample: demoSample(name, [4, 8, 2][i], 'moe', 1712345025000),
+      })),
+      settings: { quality: 'balanced', glow: true, shadows: true, animate: false, reduced: false },
+      camera: { id: 0, action: 'reset' },
+      onFps: (fps) => {
+        if (fps) frames.push(fps)
+      },
+      onSelect: () => {},
+      onLink: () => {},
+      onHost: () => {},
+    }
+    const doc = engine(root, props, (error) => faults.push(String(error)))
+    const context = root.querySelector('canvas').getContext('webgl2')
+    const sync = async (patch) => {
+      doc.sync({ ...props, ...patch })
+      await wait()
+    }
+    const snapshot = () => ({ ...live, labels: root.querySelectorAll('.mf-chip-tag').length })
+    await wait()
+    const start = snapshot(),
+      cycles = []
+    const missing = {
+      ...props.sample,
+      links: [],
+      gpus: props.sample.gpus.map((g, i) => ({
+        ...g,
+        util: i === 2 ? null : g.util,
+        memTotal: i === 2 ? null : g.memTotal,
+        nvRx: null,
+        nvTx: null,
+        rx: i === 0 ? null : 298,
+        tx: i === 0 ? null : 582,
+      })),
+    }
+    const themes = []
+    const luminance = (value) => {
+      const rgb = value
+        .match(/[0-9.]+/g)
+        .slice(0, 3)
+        .map((c) => +c / 255)
+      return rgb
+        .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0)
+    }
+    // Keep a nondefault camera and a stable sample. A full scene rebuild
+    // would be visible in the creation counter even if live counts balance.
+    const checkThemes = async (name, scenario) => {
+      const state = {
+        ...scenario,
+        settings: { ...props.settings, reduced: true },
+        camera: { id: 31, action: 'top' },
+      }
+      await sync(state)
+      const canvas = root.querySelector('canvas')
+      const labels = [...root.querySelectorAll('.mf-chip-tag')]
+      const positions = () =>
+        labels.map((t) => [t.style.transform, t.style.visibility, t.textContent].join('/')).join('|')
+      const initial = positions(),
+        created = allocations
+      const firstColor = getComputedStyle(labels[0]).backgroundColor
+      let contrast = Infinity
+      for (const theme of ['light', 'dark', 'light', 'dark']) {
+        await sync({ ...state, theme })
+        if (allocations !== created || root.querySelector('canvas') !== canvas || context.isContextLost())
+          faults.push(name + ': WebGL resources recreated during palette switch')
+        if (positions() !== initial || labels.some((t) => !root.contains(t)))
+          faults.push(name + ': camera, data or labels changed during palette switch')
+        if ((getComputedStyle(labels[0]).backgroundColor === firstColor) !== (theme === 'dark'))
+          faults.push(name + ': stale palette')
+        for (const label of labels) {
+          const bg = luminance(getComputedStyle(label).backgroundColor)
+          for (const span of label.querySelectorAll('span')) {
+            if (!span.textContent) continue
+            const text = luminance(getComputedStyle(span).color)
+            contrast = Math.min(contrast, (Math.max(bg, text) + 0.05) / (Math.min(bg, text) + 0.05))
+          }
+        }
+      }
+      if (contrast < 4.5) faults.push(name + ': nominal label foreground/background contrast below 4.5')
+      themes.push({
+        name,
+        toggles: 4,
+        webglAllocations: allocations - created,
+        minContrast: contrast.toFixed(2),
+      })
+      await sync({ camera: { id: 32, action: 'reset' }, settings: { ...props.settings, reduced: true } })
+    }
+    await checkThemes('HBM', {})
+    await checkThemes('missing', { sample: missing })
+    await checkThemes('focus', { focused: true })
+    await checkThemes('GDDR pressure', { sample: demoSample(servers[1], 8, 'memory', 1712345025000) })
+    await checkThemes('idle', { sample: demoSample(servers[0], 4, 'idle', 1712345025000) })
+    await checkThemes('cluster', {
+      cluster: true,
+      hosts: props.hosts.map((h, i) =>
+        i === 0 ? h : { ...h, status: i === 1 ? 'error' : 'offline', sample: undefined },
+      ),
+    })
+    for (let i = 0; i < 5; i++) {
+      await sync({ cluster: true, theme: 'light' })
+      await sync({ sample: demoSample(servers[0], 16, 'compute', 1712345025000) })
+      await sync({ sample: missing, theme: 'light' })
+      if (!root.textContent.includes('GPU 2—')) faults.push('Missing sample displayed as a number')
+      await sync({ sample: demoSample(servers[1], 8, 'memory', 1712345025000) })
+      await sync({})
+      cycles.push(snapshot())
+    }
+    await sync({ focused: true, settings: { ...props.settings, reduced: true } })
+    if (
+      [...root.querySelectorAll('.mf-chip-tag')].filter((t) => t.style.visibility === 'visible').length !== 1
+    )
+      faults.push('Unexpected number of focused labels')
+    for (const n of [4, 8, 'cluster']) {
+      frames.length = 0
+      await sync({
+        sample: demoSample(servers[0], +n || 4, 'moe', 1712345025000),
+        cluster: n === 'cluster',
+        theme: 'light',
+        settings: { ...props.settings, animate: true },
+      })
+      await new Promise((resolve) => setTimeout(resolve, 4800))
+      stats[n] = frames.slice()
+    }
+    doc.dispose()
+    await wait()
+    return { start, cycles, stats, themes, faults, after: snapshot(), lost: context.isContextLost() }
+  })
+  console.log('Chrome', browser.version(), '900×620 @2x Balanced')
+  console.log('Theme hot switches, stable camera and labels', result.themes)
+  console.log('FPS windows (light)', result.stats)
+  console.log('Initial WebGL allocations', result.start)
+  for (const cycle of result.cycles) assert.deepEqual(cycle, result.start)
+  assert.deepEqual([...faults, ...result.faults], [])
+  assert.equal(result.after.labels, 0)
+  assert.equal(result.after.Buffer, 0)
+  assert.equal(result.after.VertexArray, 0)
+  assert.equal(result.lost, true)
+  for (const frames of Object.values(result.stats)) assert.ok(frames.length)
+  console.log('5 topology cycles passed. Context lost on disposal.')
+} finally {
+  await browser?.close()
+  await server?.close()
+  await rm(cacheDir, { recursive: true, force: true })
+}

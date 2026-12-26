@@ -1,0 +1,185 @@
+import * as T from 'three'
+import { activity } from './activity'
+import { Parts, Components, solid, plane } from './geometry'
+import type { GPU, RenderSettings } from '../types'
+import { studio, type Surface } from './palette'
+
+export const isHBM = (gpu: GPU) =>
+  gpu.vendor === 'Ascend' || /(?:H[128]\d{2}|[AVPB]\d{2,3}|GB\d{3}|GH\d{3}|HBM|SXM)\b/i.test(gpu.name)
+
+export function buildPackage(hbm: boolean) {
+  const silicon = new Parts(),
+    hardware = new Parts(),
+    components = new Components()
+  silicon
+    .plate(0, 0, 0.035, 3.55, 2.96, 0.105, '#0b1119', 0.18)
+    .plate(0, 0, 0.15, 3.47, 2.88, 0.088, '#24373c', 0.16)
+    .plate(0, 0, 0.256, 3.37, 2.79, 0.072, '#0c131c', 0.15)
+    .plate(0, 0, 0.336, 3.085, 2.495, 0.061, '#15242b', 0.115)
+    .plate(0, 0, 0.397, 3.045, 2.455, 0.012, '#0c191e', 0.09)
+  hardware
+    .plate(0, 0, 0.135, 3.52, 2.93, 0.021, '#7b8792', 0.18)
+    .plate(0, 0, 0.235, 3.44, 2.87, 0.028, '#566878', 0.165)
+    .plate(0, 0, 0.302, 3.35, 2.78, 0.083, '#b7bfcc', 0.158, 0.032)
+    .plate(0, 0, 0.382, 3.17, 2.59, 0.012, '#465363', 0.128)
+  const dw = hbm ? 1.855 : 1.72,
+    dd = hbm ? 1.845 : 1.38
+  hardware
+    .plate(0, 0, 0.41, dw + 0.156, dd + 0.156, 0.055, '#687b89', 0.055)
+    .plate(0, 0, 0.5, dw + 0.05, dd + 0.05, 0.048, '#9cadbd', 0.045)
+  silicon
+    .plate(0, 0, 0.458, dw + 0.096, dd + 0.096, 0.061, '#192d39')
+    .plate(0, 0, 0.544, dw + 0.022, dd + 0.022, 0.019, '#0a2328', 0.03)
+  const banks: { x: number; z: number; w: number; d: number }[] = []
+  for (const sign of [-1, 1]) {
+    for (let i = 0; i < (hbm ? 3 : 4); i++) {
+      banks.push(
+        hbm
+          ? { x: sign * 1.258, z: (i - 1) * 0.661, w: 0.385, d: 0.568 }
+          : { x: sign * 1.185, z: (i - 1.5) * 0.44, w: 0.328, d: 0.348 },
+      )
+      if (!hbm) banks.push({ x: (i - 1.5) * 0.44, z: sign * 0.965, w: 0.348, d: 0.25 })
+    }
+    for (const sx of [-1, 1]) {
+      const x = sx * 1.565,
+        z = sign * 1.267
+      silicon.plate(x, z, 0.383, 0.168, 0.168, 0.014, '#0c1113', 0.049)
+      hardware.plate(x, z, 0.394, 0.126, 0.126, 0.034, '#8a96a4', 0.036)
+      components.add(x, z, 0.428, 0.08, 0.018, 0.003, '#131920')
+      components.add(x, z, 0.428, 0.018, 0.065, 0.003, '#131920')
+    }
+    for (let i = 0; i < 32; i++) {
+      const f = i - 15.5
+      components.add(f * 0.088, sign * 1.421, 0.226, 0.047, 0.055, 0.011, i % 7 === 0 ? '#302e2b' : '#ae9264')
+      components.add(sign * 1.708, f * 0.072, 0.212, 0.054, 0.033, 0.025, '#917854')
+      components.add(f * 0.089, sign * 1.152, 0.409, 0.048, 0.082, 0.033, i % 5 === 0 ? '#314048' : '#9fabb6')
+      components.add(f * 0.089, sign * 1.072, 0.41, 0.018, 0.071, 0.004, '#796a54')
+    }
+    for (let i = 0; i < 22; i++) {
+      components.add(
+        (i - 10.5) * 0.118,
+        sign * 1.317,
+        0.385,
+        0.077,
+        0.024,
+        0.004,
+        i % 4 ? '#7d8a93' : '#364149',
+      )
+    }
+  }
+  const surfaces = new T.BufferGeometry()
+  const vertices: number[] = [],
+    uvs: number[] = []
+  for (const { x, z, w, d } of banks) {
+    silicon.plate(x, z, 0.409, w + 0.053, d + 0.061, 0.084, '#1c2839', 0.028)
+    hardware.plate(x, z, 0.487, w + 0.024, d + 0.032, 0.018, '#607594', 0.015)
+    for (const [u, v] of [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [0, 0],
+      [1, 1],
+      [0, 1],
+    ]) {
+      vertices.push(x + (u - 0.5) * w, 0.506, z + (0.5 - v) * d)
+      uvs.push(u, v)
+    }
+  }
+  surfaces.setAttribute('position', new T.Float32BufferAttribute(vertices, 3))
+  surfaces.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2))
+  return {
+    silicon: silicon.geometry(),
+    hardware: hardware.geometry(),
+    components: components.mesh(),
+    surfaces,
+    dw,
+    dd,
+  }
+}
+
+export function gpuPackage(parts: ReturnType<typeof buildPackage>, id: number) {
+  const root = new T.Group()
+  const metal = solid(parts.hardware, true),
+    chip = solid(parts.silicon)
+  const detail = parts.components.clone()
+  const die = activity('die', id),
+    memory = activity('memory', id),
+    halo = activity('halo', id)
+  const glow = plane(parts.dw * 2.12, parts.dd * 2.12, 0.57, halo)
+  const indicator = new T.Mesh(new T.BoxGeometry(0.81, 0.038, 0.04), new T.MeshBasicMaterial())
+  indicator.position.set(0, 0.264, 1.432)
+  const highlight = new T.Mesh(new T.BoxGeometry(0.04, 0.038, 0.64), indicator.material)
+  highlight.position.set(1.724, 0.264, 0.0)
+  const edge = plane(
+    3.735,
+    3.14,
+    0.023,
+    new T.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: { gain: { value: 1 } },
+      vertexShader: `varying vec2 st; void main(){st=uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.);}`,
+      fragmentShader: `varying vec2 st; uniform float gain;
+      void main(){
+        vec2 a=abs(st-.5)*vec2(3.735,3.14);
+        float d=max(max(a.x-1.838,a.y-1.54),a.x+a.y-3.16);
+        float aa=max(.006,fwidth(d)*.6);
+        float k=1.-smoothstep(.014-aa,.014+aa,abs(d));
+        gl_FragColor=vec4(.31,.88,.83,k*gain);
+      }`,
+    }),
+  )
+  root.add(
+    metal,
+    chip,
+    detail,
+    indicator,
+    highlight,
+    edge,
+    plane(parts.dw, parts.dd, 0.565, die),
+    new T.Mesh(parts.surfaces, memory),
+    glow,
+  )
+  const pick = new T.Mesh(new T.BoxGeometry(3.55, 0.6, 2.96))
+  pick.visible = false
+  pick.position.y = 0.3
+  root.add(pick)
+  function update(
+    gpu: GPU,
+    selected: boolean,
+    hovered: boolean,
+    focused: boolean,
+    detailLevel: boolean,
+    settings: RenderSettings,
+    theme: Surface,
+    time: number,
+    blend: number,
+  ) {
+    const palette = studio[theme]
+    const dim = focused && !selected
+    const gain = dim ? 0.48 : hovered ? 1.12 : 1
+    const util = gpu.util === null ? -1 : T.MathUtils.clamp(gpu.util * 0.01, 0, 1)
+    const fill =
+      gpu.memUsed !== null && gpu.memTotal ? T.MathUtils.clamp(gpu.memUsed / gpu.memTotal, 0, 1) : -1
+    for (const mat of [die, memory, halo]) {
+      const u = mat.uniforms,
+        next = mat === memory ? fill : util
+      u.rate.value = u.rate.value < 0 || next < 0 ? next : T.MathUtils.lerp(u.rate.value, next, blend)
+      u.t.value = time
+      u.gain.value = next < 0 ? gain * palette.missingGain : gain
+      u.glow.value = settings.glow ? 1 : 0
+    }
+    glow.visible = settings.glow && util > 0
+    detail.visible = detailLevel
+    metal.material.roughness = palette.roughness
+    metal.material.color.setScalar(gain)
+    chip.material.color.setScalar(gain)
+    indicator.material.color
+      .set(util < 0 ? '#677180' : fill > 0.94 ? '#ffb86b' : util === 0 ? '#30625f' : '#5ae9d0')
+      .multiplyScalar(gain)
+    edge.visible = selected || hovered
+    edge.material.uniforms.gain.value = selected ? 0.91 : 0.49
+  }
+  return { root, pick, update }
+}

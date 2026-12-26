@@ -1,0 +1,52 @@
+# 模块与扩展
+
+## 运行边界
+
+桌面层使用 Swift、AppKit、WKWebView、SQLite3 和系统 OpenSSH。开发机具备 Xcode 而未安装 Rust。使用原生外壳可直接处理菜单栏、系统通知、文件对话框和窗口生命周期，也避免额外引入 Rust 工具链。三维场景使用原生 Three.js，React 负责外部控件。渲染循环直接更新材质 uniform，采样和场景帧分开调度。当前构建只面向 macOS。
+
+```text
+本机 SSH 配置 → Collector.swift → 每台主机一个 OpenSSH 子进程
+                                       ↓ 固定探针经 stdin 发送
+                          远端 Python 3，设备工具和 /proc
+                                       ↓ MF1 行帧
+                           ProbeWire 校验与本机时间戳
+                               ↙                 ↘
+                  Store.swift / SQLite        WKWebView 桥接
+                               ↘                 ↓
+                       分批回读 → useSources.ts ← demo.ts（独立内存）
+                                        ↓
+                         样本序列和统一回放时间指针
+                         ↙         ↓          ↘
+                   三维与检查器   时间线    GPU 图表与进程
+```
+
+桌面入口 [main.swift](../native/main.swift) 使用私有 URL scheme 从应用包读取构建后的资源，只允许主框架访问本地首页。前端不能传入任意命令。原生消息用结构化参数发送，接口见 [desktop.ts](../src/desktop.ts)。通用设置保存在 WebKit 本地存储中。默认关闭窗口会退出，打开后台选项后关窗隐藏。进程退出时关闭 SSH 会话并结束 SQLite 队列。
+
+## 外观
+
+- 原生窗口从 UserDefaults 的 `MikuFluxAppearance` 读取 `system`、`light` 或 `dark`。默认值为 `system`。应用观察 `NSApp.effectiveAppearance`，固定外观仅覆盖窗口及相关界面，所以改回跟随系统时能获得当前系统外观。菜单栏图标沿用系统模板图。
+- 原生容器用 WKUserScript 在文档解析之前注入选择和系统外观。[appearance.js](../public/appearance.js) 在样式和 React 之前写入根元素的 `data-appearance` 和 `data-theme`。浏览器开发版从已有 `mf-preferences` 读取选择，用媒体查询识别系统外观。
+- [theme.ts](../src/theme.ts) 订阅外观变化。只有用户偏好变化或页面初始化时发出 `appearance` 消息，系统外观变化单独更新实际颜色。[style.css](../src/style.css) 提供面板、文字和曲线色值。三维场景、ECharts 和 Trace 画布按当前外观重绘，不重建数据源或切换监控页面。
+- `npm run qa` 使用独立的 `app.mikuflux.qa` 偏好域和 `MikuFluxQA/samples.sqlite`，只在验收进程内模拟 macOS 外观变化。正式应用不包含验收入口。
+
+## 采集和持久化
+
+- [Collector.swift](../native/Collector.swift) 管理连接、白名单、超时和错误分类。[probe.py](../native/probe.py) 包含 DeviceProvider、NvidiaProvider、AscendProvider 和低频 SystemProvider。扩展新设备时先保存去标识化样例，写解析测试，给实际有数据的指标赋值，再更新 Swift 字段校验与 [types.ts](../src/types.ts)。能力由有效字段、设备类型、来源和探针说明体现，未提供动态能力注册 API。
+- [Store.swift](../native/Store.swift) 按主机和本地时间建复合主键，主机切换后不混合旧请求。读历史时以约 768 KiB 为批次返回，前端合并去重。保留上限以 SQLite 活跃数据页计算，每隔约 15 秒在写入时或设置变化时清理。WAL 和待回收的空闲页会让磁盘占用暂时超过上限。数据库不加密，依赖本机账户和文件权限。
+- [useSources.ts](../src/useSources.ts) 维护模拟与真实两份状态。模拟数据按时钟与场景生成，只有真实连接的有效样本进入 [alerts.ts](../src/alerts.ts)。告警记录限本次会话最近 300 条。改变采样间隔会重建相应连接，采样可能产生空档。
+- 历史视窗内存随设备、进程数和时长增长。大范围查看时优先减小窗口。图表绘制前按时间桶保留极值，导出仍取原始样本。当前详细时间线选择最近 1 分钟至 24 小时，即使保留期更长，尚未提供任意日期查询。
+
+## 界面和渲染
+
+- [main.tsx](../src/main.tsx) 负责界面路由、当前主机、选择、回放和窗口状态。[Sidebar.tsx](../src/Sidebar.tsx)、[SceneTools.tsx](../src/SceneTools.tsx)、[Panels.tsx](../src/Panels.tsx) 分担导航、相机控件、总览、告警和设置。
+- [model.ts](../src/model.ts) 维护按时间排序的样本、定位与单位换算。历史时刻取不晚于指针且在有效期内的最后一帧，超过 1.5 个采样间隔按缺失处理。暂停时左栏和菜单栏仍体现实时主机状态。主场景、检查器和主图使用同一个回放样本。
+- [Timeline.tsx](../src/Timeline.tsx) 和 [waveform.ts](../src/waveform.ts) 处理指针、播放速度、导出和折线。不同设备或不同计数器不跨边界连线。[Inspector.tsx](../src/Inspector.tsx) 根据集群、主机、设备、链路呈现数据。
+- [twin/](../src/twin/) 内的 engine 管理 WebGL 生命周期，model 组织设备、链路与拾取。修改着色器时检查低亮、缺测、满载、聚焦和后台恢复，运行资源回归测试。不要根据相邻卡利用率生成通信。
+- [views/](../src/views/) 包含按需加载的监控、进程和离线追踪。离线事件不进入 SSH 状态和采样数据库。添加 Trace 格式时将原始事件转换为已有 Span 结构，保留时间基准、设备、rank、stream 和原始名称，详见[分析说明](analysis.md)。
+
+## 建议的后续工作
+
+1. 在用户选定的真实主机核对每卡 UUID、PCIe 单位、NVLink 拓扑和总量，记录驱动与设备版本、实际采样间隔以及采集开销。分别验证直连、交换网络、老驱动、MIG 和昇腾。
+2. 对长时运行增加 SQLite 分页、跨日选择与后台导出。评估多机 24 小时历史的内存上限、系统休眠恢复和多屏分辨率切换。
+3. 为 Perfetto 二进制、可靠的跨机时钟对齐和显式的 NCCL / CUPTI / DCGM 事件建立独立适配器。主动采集能力需要单独设计授权、开销和退出清理。
+4. 正式分发前完成 Developer ID 签名和公证，评估最低系统版本和不同 Mac 上的渲染质量。

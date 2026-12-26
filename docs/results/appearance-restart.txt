@@ -1,0 +1,8 @@
+appearance PASS expected=system/system/light/light/light observed=system/system/light/light/light native=true saved=system
+appearance PASS expected=light/light/light/light/light observed=light/light/light/light/light native=true saved=light
+
+appearance PASS expected=light/light/light/light/light observed=light/light/light/light/light native=true saved=light
+appearance PASS expected=dark/dark/dark/dark/light observed=dark/dark/dark/dark/light native=true saved=dark
+
+appearance PASS expected=dark/dark/dark/dark/light observed=dark/dark/dark/dark/light native=true saved=dark
+appearance PASS expected=system/system/light/light/light observed=system/system/light/light/light native=true saved=system

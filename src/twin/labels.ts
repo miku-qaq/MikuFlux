@@ -1,0 +1,281 @@
+import * as T from 'three'
+import type { GPU, Host } from '../types'
+import { summary } from '../model'
+import { studio, type Surface } from './palette'
+
+const fmt = (v: number | null) => (v === null ? '—' : Math.round(v) + '%')
+const mb = (v?: number | null) =>
+  v == null ? '—' : v >= 1000 ? (v / 1000).toFixed(1) + ' GB/s' : Math.round(v) + ' MB/s'
+
+export type Label = ReturnType<typeof createLabel>
+export function createLabel(container: HTMLElement, onSelect: (focus: boolean) => void, host = false) {
+  const root = document.createElement('div')
+  root.className = 'mf-chip-tag'
+  root.tabIndex = 0
+  root.role = 'button'
+  root.style.cssText = `position:absolute;left:0;top:0;display:flex;align-items:center;justify-content:center;gap:8px;
+    padding:0 9px;height:25px;border:1px solid transparent;border-radius:6px;visibility:hidden;
+    box-sizing:border-box;font:550 11.5px/1 -apple-system,BlinkMacSystemFont,sans-serif;
+    font-variant-numeric:tabular-nums;cursor:pointer;white-space:nowrap;user-select:none;`
+  const name = document.createElement('span'),
+    number = document.createElement('span')
+  number.style.cssText = 'font-family:ui-monospace,monospace;min-width:30px;text-align:right'
+  const dot = document.createElement('span')
+  dot.style.cssText = 'height:5px;width:5px;border-radius:50%;flex:none'
+  const status = document.createElement('span')
+  if (host) {
+    root.style.cssText +=
+      'display:grid;grid-template-columns:6px 1fr auto;height:62px;column-gap:7px;row-gap:3px;padding:7px 10px'
+    status.style.cssText = 'grid-column:1/-1;font-size:10px;line-height:14px;white-space:pre'
+    name.style.cssText = 'overflow:hidden;text-overflow:ellipsis;max-width:120px'
+  }
+  const line = document.createElement('div')
+  line.style.cssText =
+    'position:absolute;left:0;top:0;height:1px;transform-origin:left center;visibility:hidden;pointer-events:none'
+  const marker = document.createElement('div')
+  marker.style.cssText =
+    'position:absolute;left:0;top:0;width:5px;height:5px;visibility:hidden;border-radius:50%;pointer-events:none'
+  root.append(dot, name, number)
+  if (host) root.appendChild(status)
+  container.append(line, marker, root)
+  root.onclick = () => onSelect(false)
+  root.ondblclick = () => onSelect(true)
+  root.onkeydown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      onSelect(e.shiftKey)
+    }
+  }
+  let selected = false,
+    last = '',
+    width = 100,
+    height = 25
+  function data(item: GPU | Host, active: boolean, zh: boolean, theme: Surface, compact = false) {
+    const palette = studio[theme].label
+    selected = active
+    let label: string,
+      metric: string,
+      color: string,
+      note = ''
+    if ('status' in item) {
+      const online = item.status === 'online' && !!item.sample
+      const gpus = online ? item.sample!.gpus : []
+      const { util, mem, idle } = summary(online ? item.sample : undefined)
+      const sys = online ? item.sample?.system : undefined
+      label = item.name
+      color = online ? palette.live : item.status === 'error' ? palette.fault : palette.offline
+      metric = online
+        ? fmt(util)
+        : zh
+          ? { offline: '未连接', stale: '数据过期', connecting: '连接中', online: '在线', error: '断连' }[
+              item.status
+            ]
+          : item.status
+      note = online
+        ? gpus.length +
+          ' GPU  ·  ' +
+          (idle ?? '—') +
+          (zh ? ' 空闲' : ' idle') +
+          '  ·  ' +
+          (zh ? '显存 ' : 'VRAM ') +
+          fmt(mem) +
+          '\n' +
+          (zh ? '网络  ' : 'Net  ') +
+          '↓' +
+          mb(sys?.netRx) +
+          ' ↑' +
+          mb(sys?.netTx)
+        : zh
+          ? '暂无实时数据'
+          : 'No live data'
+    } else {
+      label = (compact ? '#' : item.vendor === 'Ascend' ? 'NPU ' : 'GPU ') + item.index
+      metric = fmt(item.util)
+      const pressure = item.memUsed !== null && item.memTotal && item.memUsed / item.memTotal > 0.94
+      color =
+        item.util === null
+          ? palette.unknown
+          : pressure || (item.temp ?? 0) >= 85
+            ? palette.warning
+            : item.util < 5
+              ? palette.idle
+              : palette.busy
+    }
+    const key = [theme, label, metric, color, active, note].join('/')
+    if (key === last) return
+    last = key
+    if (!host) {
+      root.style.padding = compact ? '0 6px' : '0 9px'
+      root.style.gap = compact ? '4px' : '8px'
+      dot.style.display = compact ? 'none' : 'block'
+    }
+    name.textContent = label
+    status.textContent = note
+    number.textContent = metric
+    dot.style.background = number.style.color = color
+    const state = active ? palette.active : palette.normal
+    line.style.backgroundColor = state.leader
+    line.style.boxShadow = palette.leaderShadow
+    marker.style.backgroundColor = state.pin
+    marker.style.boxShadow = palette.pinShadow
+    root.style.borderColor = state.edge
+    root.style.backgroundColor = state.fill
+    root.style.color = palette.text
+    root.style.boxShadow = palette.shadow
+    status.style.color = palette.secondary
+    width = root.offsetWidth || width
+    height = root.offsetHeight || height
+  }
+  function place(x: number, y: number, toX: number, toY: number) {
+    root.style.visibility = line.style.visibility = marker.style.visibility = 'visible'
+    root.style.transform = 'translate3d(' + Math.round(x) + 'px,' + Math.round(y) + 'px,0)'
+    const startX = Math.max(x + 19, Math.min(x + width - 19, toX)),
+      startY = Math.max(y, Math.min(y + height, toY))
+    const dx = toX - startX,
+      dy = toY - startY
+    line.style.width = Math.hypot(dx, dy) + 'px'
+    line.style.transform =
+      'translate3d(' + startX + 'px,' + startY + 'px,0) rotate(' + Math.atan2(dy, dx) + 'rad)'
+    marker.style.transform = 'translate3d(' + (toX - 2.5) + 'px,' + (toY - 2.5) + 'px,0)'
+  }
+  function hide() {
+    root.style.visibility = line.style.visibility = marker.style.visibility = 'hidden'
+  }
+  function dispose() {
+    root.remove()
+    line.remove()
+    marker.remove()
+  }
+  return {
+    get selected() {
+      return selected
+    },
+    get width() {
+      return width
+    },
+    get height() {
+      return height
+    },
+    anchor: new T.Vector3(),
+    data,
+    place,
+    hide,
+    dispose,
+  }
+}
+
+type Box = { x: number; y: number; w: number; h: number }
+const hit = (a: Box, b: Box, gap: number) =>
+  a.x < b.x + b.w + gap && a.x + a.w + gap > b.x && a.y < b.y + b.h + gap && a.y + a.h + gap > b.y
+
+export function projectLabels(
+  labels: Label[],
+  camera: T.Camera,
+  width: number,
+  height: number,
+  focused: boolean,
+  cluster: boolean,
+) {
+  const project = (p: T.Vector3) => {
+    const v = p.clone().project(camera)
+    return { x: (1 + v.x) * width * 0.5, y: (1 - v.y) * height * 0.5, z: v.z }
+  }
+  const occupied: Box[] = [
+    { x: width - 61, y: height - 120, w: 61, h: 78 },
+    { x: 14, y: 54, w: 118, h: 23 },
+  ]
+  const points = labels
+    .map((tag) => {
+      const { x, y, z } = project(tag.anchor)
+      const xEnd = project(tag.anchor.clone().add(new T.Vector3(1, 0, 0)))
+      const zEnd = project(tag.anchor.clone().add(new T.Vector3(0, 0, 1)))
+      const dx = Math.hypot(xEnd.x - x, zEnd.x - x) * 1.46,
+        dy = Math.hypot(xEnd.y - y, zEnd.y - y) * 1.08
+      const sx = Math.sign(tag.anchor.x)
+      const sz = Math.sign(tag.anchor.z)
+      const small = labels.length < 5
+      const vx = small ? sx * 1.53 : 0
+      const vz = sz === 0 ? -1.25 : sz * 1.23
+      const target = project(tag.anchor.clone().add(new T.Vector3(vx, -0.18, vz)))
+      return { tag, x, y, z, dx, dy, target }
+    })
+    .sort((a, b) => Number(b.tag.selected) - Number(a.tag.selected) || a.z - b.z)
+  for (const { x, y, dx, dy } of points) {
+    occupied.push({ x: x - 0.84 * dx, y: y - dy, w: 1.68 * dx, h: dy * 2 })
+  }
+  for (const { tag, x, y, z, dx, dy, target } of points) {
+    if (z >= 1 || z <= -1 || x < 0 || x > width || y < 0 || y > height || (focused && !tag.selected)) {
+      tag.hide()
+      continue
+    }
+    const w = tag.width,
+      h = tag.height
+    const side = x < width / 2 ? -1 : 1,
+      vertical = y < height / 2 ? -1 : 1
+    if (!focused && !cluster) {
+      const horiz = target.x - x,
+        vert = target.y - y
+      const sx = Math.sign(horiz),
+        sy = Math.sign(vert)
+      const candidates =
+        labels.length < 5
+          ? [
+              [64, sy > 0 ? 76 : 32],
+              [29, 48],
+              [82, 13],
+              [0, 39],
+            ]
+          : [
+              [9, sy > 0 ? 65 : 39],
+              [10, 32],
+              [22, 36],
+            ]
+      let placed = false
+      for (const [u, v] of candidates) {
+        const px = target.x + sx * u - w * 0.5,
+          py = target.y + sy * (v + h * 0.5) - h * 0.5
+        const box = {
+          x: Math.max(9, Math.min(width - w - 9, px)),
+          y: Math.max(54, Math.min(height - h - 47, py)),
+          w,
+          h,
+        }
+        if (occupied.some((other) => hit(box, other, 5))) continue
+        if (target.x < 0 || target.x > width || target.y < 0 || target.y > height) continue
+        tag.place(box.x, box.y, target.x, target.y)
+        occupied.push(box)
+        placed = true
+        break
+      }
+      if (placed) continue
+    }
+    const primary = Math.abs(x - width / 2) / width > (Math.abs(y - height / 2) / height) * 1.4
+    const hor = [side, 0],
+      vert = [0, vertical],
+      diag = [side, vertical]
+    const candidates = primary ? [hor, vert, diag] : [vert, hor, diag]
+    candidates.push([0, -vertical], [-side, 0], [side, -vertical], [-side, vertical])
+    let done = false
+    for (const [a, b] of candidates) {
+      const tx = x + a * dx * 0.915,
+        ty = y + b * dy * 0.94
+      const px = tx + (a ? 20 * a + (a * w) / 2 : 0) - w / 2,
+        py = ty + (b ? b * (cluster ? 36 : 26) + (b * h) / 2 : 0) - h / 2
+      const box = {
+        x: Math.max(9, Math.min(width - w - 9, px)),
+        y: Math.max(54, Math.min(height - h - 47, py)),
+        w,
+        h,
+      }
+      if (occupied.some((other) => hit(box, other, 4))) continue
+      tag.place(box.x, box.y, tx, ty)
+      occupied.push(box)
+      done = true
+      break
+    }
+    if (!done) {
+      if (tag.selected) tag.place(Math.max(9, Math.min(width - w - 9, x - w / 2)), 55, x, y - dy)
+      else tag.hide()
+    }
+  }
+}

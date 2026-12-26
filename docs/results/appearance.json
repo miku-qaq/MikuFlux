@@ -1,0 +1,126 @@
+{
+  "observations": [
+    {
+      "mode": "system",
+      "theme": "light",
+      "first": [
+        "system",
+        "light"
+      ],
+      "background": "rgb(245, 247, 249)",
+      "toolbar": "rgb(255, 255, 255)",
+      "bar": "rgb(16, 153, 138)"
+    },
+    {
+      "mode": "system",
+      "theme": "dark",
+      "first": [
+        "system",
+        "light"
+      ],
+      "background": "rgb(11, 14, 18)",
+      "toolbar": "rgb(15, 20, 25)",
+      "bar": "rgb(71, 198, 183)"
+    },
+    {
+      "mode": "light",
+      "theme": "light",
+      "first": [
+        "system",
+        "light"
+      ],
+      "background": "rgb(245, 247, 249)",
+      "toolbar": "rgb(255, 255, 255)",
+      "bar": "rgb(16, 153, 138)"
+    },
+    {
+      "mode": "light",
+      "theme": "light",
+      "first": [
+        "system",
+        "light"
+      ],
+      "background": "rgb(245, 247, 249)",
+      "toolbar": "rgb(255, 255, 255)",
+      "bar": "rgb(16, 153, 138)"
+    },
+    {
+      "mode": "dark",
+      "theme": "dark",
+      "first": [
+        "system",
+        "light"
+      ],
+      "background": "rgb(11, 14, 18)",
+      "toolbar": "rgb(15, 20, 25)",
+      "bar": "rgb(71, 198, 183)"
+    },
+    {
+      "mode": "dark",
+      "theme": "dark",
+      "first": [
+        "system",
+        "light"
+      ],
+      "background": "rgb(11, 14, 18)",
+      "toolbar": "rgb(15, 20, 25)",
+      "bar": "rgb(71, 198, 183)"
+    },
+    {
+      "mode": "dark",
+      "theme": "dark",
+      "first": [
+        "dark",
+        "dark"
+      ],
+      "background": "rgb(11, 14, 18)",
+      "toolbar": "rgb(15, 20, 25)",
+      "bar": "rgb(71, 198, 183)"
+    },
+    {
+      "mode": "light",
+      "theme": "light",
+      "first": [
+        "light",
+        "light"
+      ],
+      "background": "rgb(245, 247, 249)",
+      "toolbar": "rgb(255, 255, 255)",
+      "bar": "rgb(16, 153, 138)"
+    },
+    {
+      "mode": "system",
+      "theme": "dark",
+      "first": [
+        "light",
+        "light"
+      ],
+      "background": "rgb(11, 14, 18)",
+      "toolbar": "rgb(15, 20, 25)",
+      "bar": "rgb(71, 198, 183)"
+    },
+    {
+      "mode": "system",
+      "theme": "dark",
+      "first": [
+        "system",
+        "dark"
+      ],
+      "background": "rgb(11, 14, 18)",
+      "toolbar": "rgb(15, 20, 25)",
+      "bar": "rgb(71, 198, 183)"
+    },
+    {
+      "mode": "system",
+      "theme": "light",
+      "first": [
+        "system",
+        "dark"
+      ],
+      "background": "rgb(245, 247, 249)",
+      "toolbar": "rgb(255, 255, 255)",
+      "bar": "rgb(16, 153, 138)"
+    }
+  ],
+  "errors": []
+}

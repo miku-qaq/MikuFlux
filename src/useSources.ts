@@ -1,0 +1,204 @@
+import { useEffect, useRef, useState } from 'react'
+import { demoSample, servers, type Scenario } from './demo'
+import { message, Watcher, type Alarm, type Rules } from './alerts'
+import { send, type Event } from './desktop'
+import { append, merge } from './model'
+import type { Lang, Host, Sample } from './types'
+
+interface Options {
+  demo: boolean
+  count: number
+  scenario: Scenario
+  interval: number
+  lang: Lang
+  host: string
+  range: number
+  rules: Rules
+  settings: () => void
+  warn: (s: string) => void
+}
+interface Session extends Host {
+  rows: Sample[]
+}
+type Fleet = Record<string, Session>
+function initDemo(o: Options) {
+  const end = Date.now()
+  const result: Fleet = Object.create(null)
+  for (const [i, name] of servers.entries()) {
+    const rows = []
+    for (let k = Math.floor(300 / o.interval); k >= 0; k--)
+      rows.push(demoSample(name, [o.count, 8, 2][i], o.scenario, end - k * 1000 * o.interval, o.interval))
+    result[name] = { name, sample: rows.at(-1), status: 'online', rows }
+  }
+  return result
+}
+export function useSources(options: Options) {
+  const { demo, scenario, count, interval, range, host } = options
+  const opts = useRef(options)
+  opts.current = options
+  const [mock, setMock] = useState<Fleet>(() => initDemo(options))
+  const [fleet, setFleet] = useState<Fleet>({})
+  const [alarms, setAlarms] = useState<Alarm[]>([])
+  const [visible, setVisible] = useState(true)
+  const [loading, setLoading] = useState(false)
+  const watchers = useRef(new Map<string, Watcher>())
+  const pending = useRef({ id: 0, rows: [] as Sample[] })
+  const connected = useRef(new Set<string>())
+  function connect(name: string, on = true) {
+    if (on) connected.current.add(name)
+    else {
+      connected.current.delete(name)
+      watchers.current.delete(name)
+    }
+    send(on ? 'connect' : 'disconnect', { host: name, interval })
+    setFleet((old) => ({
+      ...old,
+      [name]: { ...old[name], status: on ? 'connecting' : 'offline', error: undefined, sample: undefined },
+    }))
+  }
+  useEffect(() => {
+    if (!demo) return
+    for (const name of connected.current) connect(name, false)
+    setMock(initDemo(opts.current))
+    const id = setInterval(() => {
+      const now = Date.now()
+      setMock((old) =>
+        Object.fromEntries(
+          Object.entries(old).map(([name, h], i) => {
+            const sample = demoSample(name, [count, 8, 2][i], scenario, now, interval)
+            return [
+              name,
+              { ...h, sample, rows: append(h.rows, sample, Math.max(900000, opts.current.range * 1000)) },
+            ]
+          }),
+        ),
+      )
+    }, interval * 1000)
+    return () => clearInterval(id)
+  }, [demo, scenario, count, interval])
+  useEffect(() => {
+    if (!demo) for (const name of connected.current) connect(name)
+  }, [interval])
+  useEffect(() => {
+    let active = true
+    function update(name: string, fn: (h: Session) => Partial<Session>) {
+      setFleet((old) =>
+        Object.hasOwn(old, name) ? { ...old, [name]: { ...old[name], ...fn(old[name]) } } : old,
+      )
+    }
+    function alerts(list: Alarm[]) {
+      const { rules, lang } = opts.current
+      if (list.length) setAlarms((old) => [...list, ...old].slice(0, 300))
+      if (rules.notify) for (const a of list) send('notify', { host: a.host, body: message(a, lang) })
+    }
+    window.receive = (e: Event) => {
+      if (!active) return
+      const o = opts.current
+      switch (e.type) {
+        case 'aliases':
+          setFleet((old) =>
+            Object.fromEntries(
+              [...new Set([...e.aliases, ...connected.current])].map((name) => [
+                name,
+                Object.hasOwn(old, name) ? old[name] : { name, status: 'offline', rows: [] },
+              ]),
+            ),
+          )
+          break
+        case 'sample': {
+          const s = e.sample
+          if (!connected.current.has(s.host) || o.demo) return
+          const w = watchers.current.get(s.host) ?? new Watcher()
+          watchers.current.set(s.host, w)
+          alerts(w.sample(s, o.rules))
+          update(s.host, (h) => ({
+            status: 'online',
+            sample: s,
+            error: undefined,
+            rows: append(h.rows, s, Math.max(900000, o.range * 1000)),
+          }))
+          break
+        }
+        case 'status':
+          if (e.status !== 'offline' && !connected.current.has(e.host)) return
+          if (e.status === 'error' && e.retrying === false) connected.current.delete(e.host)
+          if (e.status === 'error')
+            alerts(watchers.current.get(e.host)?.lost(e.host, Date.now(), o.rules) ?? [])
+          update(e.host, (h) => ({
+            status: e.status,
+            error: e.error,
+            retrying: e.retrying,
+            sample: e.status === 'online' ? h.sample : undefined,
+          }))
+          break
+        case 'history':
+          if (e.id !== pending.current.id || o.demo || o.host !== e.host) return
+          if (e.lines) for (const line of e.lines) pending.current.rows.push(JSON.parse(line))
+          if (e.done) {
+            const rows = pending.current.rows
+            pending.current.rows = []
+            update(e.host, (h) => ({
+              rows: merge(h.rows, rows, Date.now() - Math.max(900000, o.range * 1000)),
+            }))
+            setLoading(false)
+          }
+          break
+        case 'visible':
+          setVisible(e.value)
+          break
+        case 'warning':
+          o.warn(e.message)
+          setLoading(false)
+          break
+        case 'settings':
+          o.settings()
+          break
+        case 'permission':
+          if (!e.value) o.warn(o.lang === 'zh' ? '系统通知权限未开启' : 'Notifications are disabled in macOS')
+          break
+      }
+    }
+    send('ready')
+    const tick = setInterval(() => {
+      if (!connected.current.size) return
+      const now = Date.now()
+      setFleet((old) => {
+        let next = old
+        for (const h of Object.values(old)) {
+          if (
+            h.status === 'online' &&
+            h.sample &&
+            now - h.sample.ts > Math.max(4500, h.sample.interval * 3000)
+          ) {
+            next = { ...next, [h.name]: { ...h, status: 'stale', sample: undefined } }
+          }
+        }
+        return next
+      })
+    }, 1000)
+    return () => {
+      active = false
+      delete window.receive
+      clearInterval(tick)
+    }
+  }, [])
+  useEffect(() => {
+    pending.current = { id: pending.current.id + 1, rows: [] }
+    if (!host || demo) {
+      send('cancelHistory')
+      setLoading(false)
+      return
+    }
+    const end = Date.now()
+    setLoading(true)
+    send('history', { host, start: end - range * 1000, end, id: pending.current.id })
+  }, [range, host, demo])
+  return {
+    hosts: Object.values(demo ? mock : fleet),
+    alarms,
+    visible,
+    loading,
+    connect,
+    clear: () => setAlarms([]),
+  }
+}

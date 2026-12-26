@@ -1,0 +1,612 @@
+import { createRoot } from 'react-dom/client'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import {
+  AlertCircle,
+  ChevronRight,
+  History,
+  Maximize2,
+  PanelLeft,
+  PanelRightOpen,
+  Pause,
+  Play,
+  Power,
+  RefreshCw,
+  Server,
+  Timer,
+  Unplug,
+  Waypoints,
+  X,
+} from 'lucide-react'
+import { native, send } from './desktop'
+import { servers, type Scenario } from './demo'
+import { avg, fmt, lookup, online, stamp, summary } from './model'
+import { useSources } from './useSources'
+import { canConnect, connectionLabel, Guard, Icon, Select, statusText } from './ui'
+import { Alerts, loadSettings, Overview, Preferences, type Settings } from './Panels'
+import Inspector from './Inspector'
+import Timeline from './Timeline'
+import Twin from './twin/Twin'
+import type { CameraAction, Host, Link, Sample, ViewProps } from './types'
+import { ThemeContext, useAppearance } from './theme'
+import './style.css'
+const Monitor = lazy(() => import('./views/Monitor'))
+const Processes = lazy(() => import('./views/Processes'))
+const Trace = lazy(() => import('./views/Trace'))
+const params = new URLSearchParams(location.search)
+import Sidebar, { nav, type Page } from './Sidebar'
+import SceneTools from './SceneTools'
+const empty: Sample[] = []
+function App() {
+  const [cfg, setCfg] = useState<Settings>(() => ({
+    ...loadSettings(),
+    ...(params.get('lang') === 'en' ? { lang: 'en' as const } : {}),
+  }))
+  const theme = useAppearance(cfg.appearance)
+  const { lang, interval } = cfg,
+    z = lang === 'zh'
+  const [demo, setDemo] = useState(true)
+  const [page, setPage] = useState<Page>('twin')
+  const [name, setName] = useState(servers[0])
+  const [selected, setSelected] = useState<number | null>(0)
+  const [focused, setFocused] = useState(false)
+  const [link, setLink] = useState<Link>()
+  const [scenario, setScenario] = useState<Scenario>('moe')
+  const [count, setCount] = useState(
+    () => [1, 2, 4, 8, 16].find((n) => n === Number(params.get('count'))) ?? 4,
+  )
+  const [width, setWidth] = useState(window.innerWidth)
+  const [collapsed, collapse] = useState<boolean | undefined>()
+  const [right, setRight] = useState(true)
+  const [showPrefs, prefs] = useState(false)
+  const [at, setAt] = useState<number | null>(null)
+  const [playing, setPlaying] = useState(false)
+  const [speed, setSpeed] = useState(1)
+  const [height, setHeight] = useState<number>()
+  const [expanded, expand] = useState(true)
+  const [range, setRange] = useState(300)
+  const [orbit, setOrbit] = useState(false)
+  const [ortho, setOrtho] = useState(false)
+  const [camera, setCamera] = useState<{ action: CameraAction; id: number }>({ action: 'isometric', id: 0 })
+  const [projection, project] = useState('isometric')
+  const [fps, setFps] = useState(0)
+  const [trace, setTrace] = useState(false)
+  const [hint, help] = useState(false)
+  const [warning, warn] = useState('')
+  const { hosts, alarms, visible, loading, connect, clear } = useSources({
+    demo,
+    count,
+    scenario,
+    interval,
+    lang,
+    host: name,
+    range,
+    rules: cfg.rules,
+    settings: () => prefs(true),
+    warn,
+  })
+  const cluster = !name
+  const host = hosts.find((h) => h.name === name)
+  const rows = host?.rows ?? empty
+  const sample = at === null ? host?.sample : lookup(rows, at)
+  const currentLink = link && sample?.links.find((l) => l.from === link.from && l.to === link.to)
+  const active = hosts.filter(online)
+  const devices = active.flatMap((h) => h.sample!.gpus)
+  const totalIdle = active.reduce((n, h) => n + (summary(h.sample).idle ?? 0), 0)
+  const isTwin = page === 'twin'
+  const all = z ? '所有服务器' : 'All Servers'
+  const live = at == null
+  const small = width < 1150
+  const narrow = width < 1020
+  const mini = collapsed ?? small
+  const canView = !!sample?.gpus.length || (cluster && !!hosts.length)
+  const current = nav.find((n) => n[0] === page)!
+  const refEnd = useRef(0)
+  refEnd.current = rows.at(-1)?.ts ?? 0
+  function change(delta: Partial<Settings>) {
+    setCfg((v) => ({ ...v, ...delta }))
+    if (delta.interval) seek(null)
+  }
+  function seek(t: number | null) {
+    setPlaying(false)
+    setAt(t)
+  }
+  function angle(action: CameraAction) {
+    if (['top', 'front', 'isometric', 'reset'].includes(action))
+      project(action === 'reset' ? 'isometric' : action)
+    setCamera((old) => ({ action, id: old.id + 1 }))
+    if (action === 'reset') {
+      setFocused(false)
+      setOrbit(false)
+    }
+  }
+  function select(id: number | null, focus = false) {
+    setSelected(id)
+    setLink(undefined)
+    setFocused(focus && id != null)
+    if (id != null && !narrow) setRight(true)
+    if (focus) angle('focus')
+  }
+  function pick(n: string, go = true) {
+    if (small) collapse(true)
+    setName(n)
+    select(n ? (hosts.find((h) => h.name === n)?.sample?.gpus[0]?.index ?? 0) : null)
+    seek(null)
+    angle('reset')
+    setTrace(false)
+    if (go) setPage('twin')
+    setRange(300)
+  }
+  function navigate(next: Page) {
+    if (small) collapse(true)
+    if (!name && ['gpu', 'process', 'timeline'].includes(next) && hosts.length)
+      pick((active[0] ?? hosts[0]).name, false)
+    if (next === 'overview' || next === 'alerts') seek(null)
+    if (page !== next) setTrace(false)
+    setPage(next)
+  }
+  function mode(v: boolean) {
+    setDemo(v)
+    pick(v ? servers[0] : '')
+    setPage(v ? 'twin' : 'overview')
+  }
+  function fullscreen() {
+    if (native) send('fullscreen')
+    else if (!document.fullscreenElement) document.documentElement.requestFullscreen()
+    else document.exitFullscreen()
+  }
+  function play() {
+    if (playing) {
+      setPlaying(false)
+      return
+    }
+    const first = rows[0]?.ts
+    if (!first) return
+    if (at === null || at >= refEnd.current)
+      setAt(Math.max(first, refEnd.current - (page === 'timeline' ? range : 60) * 1000))
+    setPlaying(true)
+  }
+  useEffect(() => {
+    if (!playing) return
+    let now = performance.now()
+    const id = setInterval(() => {
+      const elapsed = performance.now() - now
+      now += elapsed
+      setAt((a) => (a == null ? null : a + elapsed * speed >= refEnd.current ? null : a + elapsed * speed))
+    }, 120)
+    return () => clearInterval(id)
+  }, [speed, playing])
+  useEffect(() => {
+    if (at == null) setPlaying(false)
+  }, [at])
+  useEffect(() => {
+    const resize = () => setWidth(window.innerWidth)
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showPrefs) return prefs(false)
+        help(false)
+        if (focused) {
+          setFocused(false)
+          angle('reset')
+        }
+      }
+      if (e.metaKey && e.key === ',') {
+        e.preventDefault()
+        prefs(true)
+      }
+    }
+    window.addEventListener('resize', resize)
+    resize()
+    window.addEventListener('keydown', key)
+    return () => {
+      window.removeEventListener('resize', resize)
+      window.removeEventListener('keydown', key)
+    }
+  }, [focused, showPrefs])
+  useEffect(() => {
+    document.documentElement.lang = z ? 'zh-CN' : 'en'
+    try {
+      localStorage.setItem('mf-preferences', JSON.stringify(cfg))
+    } catch {}
+  }, [cfg])
+  useEffect(() => {
+    send('config', { lang, hours: cfg.hours, mb: cfg.mb, background: cfg.background })
+  }, [lang, cfg.hours, cfg.mb, cfg.background])
+  useEffect(() => {
+    const idleKnown = active.every((h) => h.sample?.processes != null)
+    const util = fmt(avg(devices.map((g) => g.util)), '%')
+    const detail =
+      (demo ? 'DEMO · ' : '') +
+      active.length +
+      (z ? ' 台在线 · ' : ' online · ') +
+      (idleKnown ? totalIdle : '—') +
+      (z ? ' 卡空闲' : ' idle') +
+      ' · ' +
+      util +
+      ' · ' +
+      (name || all) +
+      (host ? ' ' + statusText(host.status, lang) : '')
+    send('menu', {
+      text: demo ? ' DEMO' : ' ' + active.length + ' / ' + (idleKnown ? totalIdle : '—') + ' · ' + util,
+      detail,
+    })
+  }, [hosts, name, lang, demo])
+  useEffect(() => {
+    if (!warning) return
+    const id = setTimeout(() => warn(''), 6000)
+    return () => clearTimeout(id)
+  }, [warning])
+  useEffect(() => {
+    setRight(!narrow)
+  }, [narrow])
+  useEffect(() => {
+    collapse(undefined)
+  }, [small])
+  useEffect(() => {
+    if (selected != null && sample?.gpus.length && !sample.gpus.some((g) => g.index === selected)) {
+      setSelected(sample.gpus[0].index)
+      setFocused(false)
+    }
+  }, [selected, sample])
+  const view: ViewProps = {
+    sample,
+    history: at == null ? rows : rows.filter((s) => s.ts <= at),
+    lang,
+    selected,
+    onFocus: (i) => {
+      setPage('twin')
+      select(i, true)
+    },
+  }
+  const timeProps = {
+    rows,
+    available: !!host?.sample,
+    selected,
+    select: (i: number) => {
+      if (selected !== i) select(i, focused)
+    },
+    lang,
+    at,
+    playing,
+    seek,
+    togglePlay: play,
+    speed,
+    setSpeed,
+    expanded,
+    toggle: () => expand(!expanded),
+    range,
+    setRange,
+    resize: (v: number) => {
+      expand(true)
+      setHeight(Math.max(138, Math.min(window.innerHeight * 0.55, v)))
+    },
+  }
+  const connectButton = (h: Host) => (
+    <button
+      className="pill"
+      onClick={() => {
+        seek(null)
+        connect(h.name, canConnect(h))
+      }}
+    >
+      <Power size={14} />
+      {connectionLabel(h, lang)}
+    </button>
+  )
+  const unavailable = !!sample && !sample.gpus.length
+  const noData = (
+    <div className="empty state">
+      <Unplug size={25} />
+      <b>
+        {host
+          ? unavailable
+            ? z
+              ? '设备不可用'
+              : 'No device available'
+            : live
+              ? statusText(host.status, lang)
+              : z
+                ? '历史缺测'
+                : 'History gap'
+          : z
+            ? '选择一个 SSH 别名'
+            : 'Select an SSH alias'}
+      </b>
+      <p>
+        {host?.error ||
+          sample?.note ||
+          (unavailable
+            ? z
+              ? '未采集到可用设备，主机指标可在检查器中查看。'
+              : 'No GPU samples. Host metrics are available in the inspector.'
+            : !native && !demo
+              ? z
+                ? '请打开 MikuFlux.app 使用系统 SSH'
+                : 'Open MikuFlux.app to use system SSH'
+              : live
+                ? z
+                  ? '只读采集，首次使用请先在终端确认主机密钥。'
+                  : 'Read-only. Verify the host key in Terminal before connecting.'
+                : z
+                  ? '当前时刻没有有效样本。'
+                  : 'No valid sample at this time.')}
+      </p>
+      {host && !demo && live && connectButton(host)}
+      {!live && (
+        <button className="pill" onClick={() => seek(null)}>
+          {z ? '返回实时' : 'Go live'}
+        </button>
+      )}
+    </div>
+  )
+  const emptyHistory = !rows.length && !sample
+  return (
+    <ThemeContext.Provider value={theme}>
+      <div
+        className={
+          'shell ' +
+          (small && !mini ? 'drawer ' : '') +
+          (mini ? 'compact ' : '') +
+          (native ? 'native' : 'browser')
+        }
+      >
+        <Sidebar
+          {...{ lang, demo, name, page, hosts, mini, small, collapse, navigate, pick, mode, prefs }}
+          alarmCount={alarms.length}
+        />
+        {small && !mini && <div className="shade" onClick={() => collapse(true)} />}
+        <main>
+          <header
+            className="toolbar"
+            onDoubleClick={(e) => {
+              if (e.target === e.currentTarget) fullscreen()
+            }}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) send('drag')
+            }}
+          >
+            {mini && (
+              <Icon
+                icon={PanelLeft}
+                label={z ? '展开侧栏' : 'Expand sidebar'}
+                onClick={() => collapse(false)}
+              />
+            )}
+            <div className="crumbs">
+              <Select
+                items={[['', all], ...hosts.map((h) => [h.name, h.name] as const)]}
+                label={z ? '服务器' : 'Server'}
+                value={name}
+                onChange={(n) => pick(n, cluster || !n || isTwin)}
+              >
+                <Server size={15} />
+              </Select>
+              <ChevronRight size={14} />
+              {focused && isTwin ? (
+                <button onClick={() => angle('reset')}>{current[z ? 1 : 2]}</button>
+              ) : (
+                <span>{current[z ? 1 : 2]}</span>
+              )}
+              {isTwin && focused && (
+                <>
+                  <ChevronRight size={14} />
+                  <b>GPU {selected}</b>
+                </>
+              )}
+            </div>
+            {demo && <b className="demo">DEMO</b>}
+            <div className="spacer" />
+            {loading && <RefreshCw size={13} className="loading" />}
+            {!demo && host && connectButton(host)}
+            <div
+              className={
+                'live-indicator ' +
+                (!live ? 'paused' : (host && !sample) || !active.length || unavailable ? 'down' : '')
+              }
+            >
+              <i className="dot" />
+              {!live
+                ? playing
+                  ? z
+                    ? '回放'
+                    : 'Replay'
+                  : z
+                    ? '已暂停'
+                    : 'Paused'
+                : unavailable
+                  ? z
+                    ? '无设备'
+                    : 'No GPU'
+                  : host && !sample
+                    ? statusText(host.status, lang)
+                    : active.length
+                      ? z
+                        ? '实时'
+                        : 'Live'
+                      : z
+                        ? '未连接'
+                        : 'Offline'}
+            </div>
+            <time title={z ? '上次采样' : 'Last sample'}>
+              {stamp(sample?.ts ?? (cluster ? active[0]?.sample?.ts : undefined))}
+            </time>
+            <div className="separator" />
+            <Select
+              value={interval}
+              label={z ? '采样间隔' : 'Sampling interval'}
+              items={[1, 2, 5, 10].map((n) => [n, n + ' s'])}
+              onChange={(n) => change({ interval: +n })}
+            >
+              <Timer size={15} />
+            </Select>
+            <Icon
+              icon={live || playing ? Pause : Play}
+              label={live ? (z ? '暂停显示' : 'Pause display') : z ? '恢复实时' : 'Resume live'}
+              disabled={emptyHistory || cluster || trace || page === 'overview' || page === 'alerts'}
+              onClick={() => seek(live ? (sample?.ts ?? rows.at(-1)?.ts ?? null) : null)}
+            />
+            <Icon icon={Maximize2} label={z ? '全屏' : 'Full screen'} onClick={fullscreen} />
+            {isTwin && !right && (
+              <Icon
+                icon={PanelRightOpen}
+                label={z ? '打开检查器' : 'Open inspector'}
+                onClick={() => setRight(true)}
+              />
+            )}
+          </header>
+          <div className="content">
+            <div className="work">
+              <Guard key={page} label={z ? '重试' : 'Retry'}>
+                <Suspense fallback={<div className="empty">MikuFlux</div>}>
+                  {isTwin ? (
+                    <>
+                      <div className={'stage ' + (focused ? 'focused' : '')}>
+                        {canView ? (
+                          <Twin
+                            theme={theme}
+                            {...{
+                              sample,
+                              hosts,
+                              lang,
+                              selected,
+                              cluster,
+                              focused,
+                              onSelect: select,
+                              onHost: pick,
+                              orbit,
+                              ortho,
+                              camera,
+                              onFps: setFps,
+                            }}
+                            onLink={(l) => {
+                              setSelected(null)
+                              setLink(l)
+                              setRight(true)
+                              setFocused(false)
+                            }}
+                            settings={{ ...cfg, animate: visible && cfg.animate && (live || playing) }}
+                          />
+                        ) : (
+                          noData
+                        )}
+                        <SceneTools
+                          {...{
+                            lang,
+                            scenario,
+                            demo,
+                            sample,
+                            projection,
+                            orbit,
+                            ortho,
+                            setOrbit,
+                            setOrtho,
+                            focused,
+                            selected,
+                            cluster,
+                            angle,
+                            select,
+                            canView,
+                            fps,
+                            hint,
+                            help,
+                          }}
+                          reduced={cfg.reduced}
+                          setScenario={(value) => {
+                            setScenario(value)
+                            seek(null)
+                          }}
+                        />
+                      </div>
+                      {!cluster && (
+                        <div
+                          className={'tray ' + (expanded ? '' : 'closed')}
+                          style={
+                            expanded && height
+                              ? { height }
+                              : expanded && sample && sample.gpus.length > 5
+                                ? { height: 'clamp(198px, 25vh, 280px)' }
+                                : undefined
+                          }
+                        >
+                          <Timeline {...timeProps} />
+                        </div>
+                      )}
+                    </>
+                  ) : page === 'overview' ? (
+                    <Overview {...{ hosts, lang, demo, connect, pick }} />
+                  ) : page === 'alerts' ? (
+                    <Alerts {...{ alarms, cfg, change, demo, clear }} />
+                  ) : page === 'timeline' ? (
+                    <div className="timeline-page">
+                      <div className="tabs">
+                        <button className={!trace ? 'active' : ''} onClick={() => setTrace(false)}>
+                          <History />
+                          {z ? '采样历史' : 'Sample history'}
+                        </button>
+                        <button
+                          className={trace ? 'active' : ''}
+                          onClick={() => {
+                            seek(null)
+                            setTrace(true)
+                          }}
+                        >
+                          <Waypoints size={15} />
+                          {z ? '离线追踪' : 'Offline trace'}
+                        </button>
+                      </div>
+                      <div>{trace ? <Trace lang={lang} /> : <Timeline {...timeProps} full expanded />}</div>
+                    </div>
+                  ) : page === 'gpu' ? (
+                    <Monitor {...view} range={range} onRange={setRange} />
+                  ) : (
+                    <Processes {...view} />
+                  )}
+                </Suspense>
+              </Guard>
+            </div>
+            {isTwin && right && (
+              <Inspector
+                {...{
+                  s: sample,
+                  hosts,
+                  selected,
+                  link: currentLink,
+                  history: view.history,
+                  lang,
+                  cluster,
+                  focused,
+                  select,
+                  pick,
+                }}
+                focus={() => (focused ? angle('reset') : select(selected, true))}
+                close={() => setRight(false)}
+                processes={() => navigate('process')}
+              />
+            )}
+          </div>
+        </main>
+        {showPrefs && (
+          <Preferences
+            {...{ cfg, change, count, demo }}
+            close={() => prefs(false)}
+            setCount={(n) => {
+              setCount(n)
+              pick(servers[0])
+            }}
+          />
+        )}
+        {warning && (
+          <div className="warn">
+            <AlertCircle size={16} />
+            {warning}
+            <Icon icon={X} label="OK" onClick={() => warn('')} />
+          </div>
+        )}
+      </div>
+    </ThemeContext.Provider>
+  )
+}
+createRoot(document.getElementById('root')!).render(
+  <Guard label="Retry">
+    <App />
+  </Guard>,
+)

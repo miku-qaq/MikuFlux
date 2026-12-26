@@ -1,0 +1,38 @@
+import type { Host, Sample } from './types'
+import { csv } from './model'
+export type Event =
+  | { type: 'aliases'; aliases: string[] }
+  | { type: 'status'; host: string; status: Host['status']; error?: string; retrying?: boolean }
+  | { type: 'sample'; sample: Sample }
+  | { type: 'history'; id: number; host: string; lines?: string[]; done?: boolean }
+  | { type: 'permission' | 'visible'; value: boolean }
+  | { type: 'settings' }
+  | { type: 'warning'; message: string }
+declare global {
+  interface Window {
+    webkit?: { messageHandlers?: { desktop?: { postMessage: (data: unknown) => void } } }
+    receive?: (event: Event) => void
+  }
+}
+const bridge = window.webkit?.messageHandlers?.desktop
+export const native = !!bridge
+export function send(type: string, payload: Record<string, unknown> = {}) {
+  bridge?.postMessage({ type, ...payload })
+}
+export function exportSamples(rows: Sample[], format: 'csv' | 'json') {
+  const safe = rows.map((s) => ({
+    ...s,
+    processes: s.processes?.map((p) => ({ ...p, command: null })) ?? null,
+  }))
+  const text = format === 'csv' ? csv(safe) : JSON.stringify(safe)
+  if (native) send('save', { format, text, demo: rows[0]?.demo === true })
+  else {
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(
+      new Blob([text], { type: format === 'csv' ? 'text/csv' : 'application/json' }),
+    )
+    a.download = 'MikuFlux-DEMO.' + format
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  }
+}
