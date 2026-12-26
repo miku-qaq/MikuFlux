@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { Radio, Network, ChevronRight, Cpu, Download, FileUp, X, Activity, LoaderCircle } from 'lucide-react'
 import type { Lang } from '../types'
+import { deviceLabel } from '../model.ts'
 import { native, send, type TrainingResult, type Event } from '../desktop'
 import { parseTrace, overlap } from './traceParser'
 import { readRecordings, type Recording } from './traceImport'
@@ -48,7 +49,7 @@ function FileList({
         return {
           name,
           ranks: [...ranks].join(', ') || '—',
-          devices: [...devices].join(', ') || '—',
+          devices: [...devices].map(deviceLabel).join(', ') || '—',
           ratio: ratio == null ? '—' : (100 * ratio).toFixed(1) + '%',
           events: data.events.length,
           duration: data.duration,
@@ -250,7 +251,7 @@ export default function TraceWorkspace({ lang, active, reduced, connections, rem
             hidden
             type="file"
             multiple
-            accept=".json,.gz,.trace,.pftrace,.perfetto-trace,application/json"
+            accept=".json,.jsonl,.gz,.trace,.pftrace,.perfetto-trace,application/json"
             onChange={(e) => {
               void open(Array.from(e.target.files ?? []))
               e.target.value = ''
@@ -328,25 +329,29 @@ export default function TraceWorkspace({ lang, active, reduced, connections, rem
               ? z
                 ? '文件合计或解压后超过 96 MiB。'
                 : 'Combined input or decompressed data exceeds 96 MiB.'
-              : error === 'count'
+              : error === 'hardware'
                 ? z
-                  ? '一次最多选择 16 份记录。'
-                  : 'Select up to 16 traces.'
-                : error === 'perfetto'
+                  ? '联合记录中的硬件采样无效、时间异常或超出容量限制。'
+                  : 'Invalid, out-of-order or oversized hardware capture.'
+                : error === 'count'
                   ? z
-                    ? '仅支持同一时钟的已配对 Perfetto TrackEvent 区间，暂不支持内嵌压缩或混合时钟。'
-                    : 'Requires paired Perfetto TrackEvent slices on one clock. Embedded compression and mixed clocks are unsupported.'
-                  : error === 'training'
+                    ? '一次最多选择 16 份记录。'
+                    : 'Select up to 16 traces.'
+                  : error === 'perfetto'
                     ? z
-                      ? '未能获得本机训练结果，请重试。'
-                      : 'No local training result. Try again.'
-                    : error === 'empty'
+                      ? '仅支持同一时钟的已配对 Perfetto TrackEvent 区间，暂不支持内嵌压缩或混合时钟。'
+                      : 'Requires paired Perfetto TrackEvent slices on one clock. Embedded compression and mixed clocks are unsupported.'
+                    : error === 'training'
                       ? z
-                        ? '未找到有效的 X 或 B/E 时长事件。'
-                        : 'No valid X or B/E spans found.'
-                      : z
-                        ? '无法读取。请选择 Chrome Trace JSON 或 Perfetto TrackEvent 文件。'
-                        : 'Could not read file. Choose Chrome Trace JSON or Perfetto TrackEvent.'}
+                        ? '未能获得本机训练结果，请重试。'
+                        : 'No local training result. Try again.'
+                      : error === 'empty'
+                        ? z
+                          ? '未找到有效的 X 或 B/E 时长事件。'
+                          : 'No valid X or B/E spans found.'
+                        : z
+                          ? '无法读取。请选择 Chrome Trace JSON 或 Perfetto TrackEvent 文件。'
+                          : 'Could not read file. Choose Chrome Trace JSON or Perfetto TrackEvent.'}
           </p>
         )}
         {session ? (
@@ -413,8 +418,8 @@ export default function TraceWorkspace({ lang, active, reduced, connections, rem
               <FileUp size={28} strokeWidth={1.4} />
               <strong>
                 {z
-                  ? '拖入 PyTorch Profiler、Chrome Trace 或 Perfetto'
-                  : 'Drop PyTorch Profiler, Chrome or Perfetto traces'}
+                  ? '拖入 PyTorch Profiler、Chrome Trace、JSONL 或 Perfetto'
+                  : 'Drop PyTorch Profiler, Chrome, JSONL or Perfetto traces'}
               </strong>
               <span>
                 {z

@@ -1777,6 +1777,14 @@ time,
 }
 
 /* Measured workloads and locally recorded sessions */
+.recorded-interval {
+  display: inline-flex;
+  align-items: center;
+  color: var(--secondary);
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
 .measured {
   color: var(--active-text);
   background: var(--active-bg);
@@ -1834,6 +1842,30 @@ time,
 }
 .workload-avg {
   margin-left: 4px;
+}
+.workload .workload-device {
+  color: var(--active-text);
+  background: var(--active-bg);
+  gap: 5px;
+  font-size: 11px;
+}
+.workload-device strong {
+  font: 600 11px var(--mono);
+}
+@container (max-width: 630px) {
+  .workload:has(.workload-device) button:first-child span {
+    display: none;
+  }
+}
+@container (max-width: 560px) {
+  .workload:has(.workload-device) .trace-shortcut {
+    display: none;
+  }
+}
+@container (max-width: 470px) {
+  .workload .workload-device {
+    display: none;
+  }
 }
 .workload .trace-shortcut {
   border-left: 1px solid var(--line);

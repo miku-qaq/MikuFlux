@@ -82,10 +82,11 @@ test('Only an unambiguous full device UUID selects a GPU in the matched hardware
   const row = { gpus: [{ ...g, index: 0, uuid: other }, g] } as Sample
   assert.equal(deviceAtSample(row, [id, id]), 3)
   assert.equal(deviceAtSample(row, [other]), 0)
+  assert.equal(deviceAtSample(row, [id.toUpperCase(), id]), 3)
   for (const values of [[], ['0'], ['3'], [id, ''], [other, id], [id.slice(0, 12)], ['MIG-' + id]]) {
     assert.equal(deviceAtSample(row, values), undefined)
   }
-  row.gpus[0].uuid = id
+  row.gpus[0].uuid = id.toUpperCase()
   assert.equal(deviceAtSample(row, [id]), undefined)
 })
 test('Recorded Gloo run has two ranks, real host intervals, three steps, local and remote routes', () => {

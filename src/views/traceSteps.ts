@@ -1,3 +1,4 @@
+import type { PhaseMark } from '../types.ts'
 import type { Span } from './traceParser.ts'
 
 export interface Step {
@@ -36,6 +37,39 @@ export function trainingSteps(events: Span[]) {
   // Simultaneous ranks cannot be represented by one sequential step diagram.
   if (result.some((s, i) => i > 0 && result[i - 1].marker.end > s.marker.start)) return []
   return result.filter((step) => step.phases.length <= 24)
+}
+
+// A remote window can start partway through a step. Offer a single-step
+// replay only when the marker and all three phases survived in order.
+export function lastFullStep(events: Span[]) {
+  return trainingSteps(events).findLast(
+    ({ phases }) =>
+      phases.length === 3 &&
+      /^Forward$/i.test(phases[0].name) &&
+      /^Backward$/i.test(phases[1].name) &&
+      /^Optimizer[ ._-]Step(?:#.+)?$/i.test(phases[2].name),
+  )
+}
+
+// Only explicit, unambiguous phase ranges may drive the trace overlay.
+// Kernel names and utilization never imply a model phase.
+export function phaseAt(spans: Span[], index: number | undefined, cursor: number): PhaseMark | undefined {
+  if (index === undefined) return
+  let result: PhaseMark | undefined
+  for (const span of spans) {
+    if (span.kernel || !(span.start <= cursor && cursor < span.end)) continue
+    const phase = /^Forward$/i.test(span.name)
+      ? 'Forward'
+      : /^Backward$/i.test(span.name)
+        ? 'Backward'
+        : /^Optimizer[ ._-]Step(?:#.+)?$/i.test(span.name)
+          ? 'Optimizer Step'
+          : undefined
+    if (!phase) continue
+    if (result) return
+    result = { index, phase, progress: (cursor - span.start) / (span.end - span.start) }
+  }
+  return result
 }
 
 export function stepIndex(steps: Step[], cursor: number) {

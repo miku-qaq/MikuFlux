@@ -1,7 +1,8 @@
 import * as T from 'three'
-import type { GPU, Host } from '../types'
+import type { GPU, Host, PhaseMark } from '../types'
 import { summary } from '../model'
 import { studio, type Surface } from './palette'
+import { pathName } from './peers'
 
 const fmt = (v: number | null) => (v === null ? '—' : Math.round(v) + '%')
 const mb = (v?: number | null) =>
@@ -21,6 +22,9 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
     number = document.createElement('span')
   number.style.cssText = 'font-family:ui-monospace,monospace;min-width:30px;text-align:right'
   const dot = document.createElement('span')
+  const badge = document.createElement('b')
+  badge.style.cssText =
+    'font:550 10.5px/14px var(--mono,Menlo,monospace);background:#879fb022;padding:1px 4px;margin-left:5px;border-radius:3px'
   dot.style.cssText = 'height:5px;width:5px;border-radius:50%;flex:none'
   const status = document.createElement('span')
   if (host) {
@@ -62,6 +66,8 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
     theme: Surface,
     compact = false,
     processes = 0,
+    peer?: string,
+    phase?: PhaseMark['phase'],
   ) {
     const palette = studio[theme].label
     selected = active
@@ -109,6 +115,14 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
           note += (zh ? '  ·  显存 ' : '  ·  VRAM ') + fmt((100 * item.memUsed) / item.memTotal)
         }
       }
+      if (phase)
+        note = zh
+          ? phase === 'Forward'
+            ? '前向传播'
+            : phase === 'Backward'
+              ? '反向传播'
+              : '优化器更新'
+          : phase
       const pressure = item.memUsed !== null && item.memTotal && item.memUsed / item.memTotal > 0.94
       color =
         item.util === null
@@ -119,7 +133,7 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
               ? palette.idle
               : palette.busy
     }
-    const key = [theme, label, metric, color, active, note].join('/')
+    const key = [theme, label, metric, color, active, note, peer, zh].join('/')
     if (key === last) return
     last = key
     if (!host) {
@@ -132,6 +146,12 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
       status.style.display = note ? 'block' : 'none'
     }
     name.textContent = label
+    if (peer && !compact) {
+      badge.textContent = peer
+      badge.style.color = palette.secondary
+      badge.title = (zh ? '与选中卡的逻辑拓扑 · ' : 'Topology to selected GPU · ') + pathName(peer, zh)
+      name.append(badge)
+    }
     status.textContent = note
     number.textContent = metric
     dot.style.background = number.style.color = color
@@ -144,7 +164,14 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
     root.style.backgroundColor = state.fill
     root.style.color = palette.text
     root.style.boxShadow = palette.shadow
-    status.style.color = palette.secondary
+    status.style.color =
+      phase === 'Forward'
+        ? 'var(--teal)'
+        : phase === 'Backward'
+          ? 'var(--blue)'
+          : phase
+            ? 'var(--purple)'
+            : palette.secondary
     width = root.offsetWidth || width
     height = root.offsetHeight || height
   }
@@ -205,6 +232,7 @@ export function projectLabels(
   height: number,
   focused: boolean,
   cluster: boolean,
+  hasPeers = false,
 ) {
   const project = (p: T.Vector3) => {
     const v = p.clone().project(camera)
@@ -214,6 +242,7 @@ export function projectLabels(
     { x: width - 61, y: height - 120, w: 61, h: 78 },
     { x: 14, y: 54, w: 118, h: 23 },
   ]
+  if (hasPeers) occupied.push({ x: 18, y: height - 86, w: Math.min(330, width - 88), h: 36 })
   const points = labels
     .map((tag) => {
       const { x, y, z } = project(tag.anchor)

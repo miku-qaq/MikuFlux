@@ -220,7 +220,7 @@ try {
           faults.push(name + ': stale palette')
         for (const label of labels) {
           const bg = luminance(getComputedStyle(label).backgroundColor)
-          for (const span of label.querySelectorAll('span')) {
+          for (const span of label.querySelectorAll('span,b')) {
             if (!span.textContent) continue
             const text = luminance(getComputedStyle(span).color)
             contrast = Math.min(contrast, (Math.max(bg, text) + 0.05) / (Math.min(bg, text) + 0.05))
@@ -260,6 +260,64 @@ try {
       faults.push('GPU task association or utilization wrong')
     await sync({ sample: { ...telemetry, processes: null } })
     if (tags.some((tag) => tag.textContent.includes('进程'))) faults.push('Stale task badge')
+    const phb = {
+      ...telemetry,
+      links: telemetry.gpus.flatMap(({ index: from }, i) =>
+        telemetry.gpus.slice(i + 1).map(({ index: to }) => ({ from, to, kind: 'PHB' })),
+      ),
+    }
+    await checkThemes('PCIe topology', { sample: phb })
+    const badges = () =>
+      [...root.querySelectorAll('.mf-chip-tag')].map((t) => t.querySelector('b')?.textContent).join(',')
+    await sync({ sample: phb })
+    const beforeSelect = allocations
+    if (badges() !== ',PHB,PHB,PHB') faults.push('Missing PHB peer badges')
+    const selectedTag = root.querySelector('.mf-chip-tag')
+    const location = selectedTag.style.transform
+    await sync({ sample: telemetry })
+    if (badges() !== ',,,') faults.push('Peer badges remained after topology was lost')
+    await sync({ sample: phb })
+    if (
+      badges() !== ',PHB,PHB,PHB' ||
+      !root.contains(selectedTag) ||
+      selectedTag.style.transform !== location ||
+      allocations !== beforeSelect
+    )
+      faults.push('Camera or geometry reset on a topology-only change')
+    await sync({ sample: phb, selected: 2 })
+    if (badges() !== 'PHB,PHB,,PHB' || allocations !== beforeSelect)
+      faults.push('Stale or rebuilt peer selection')
+    const reduced = { ...props.settings, reduced: true }
+    await sync({ sample: phb, selected: 2, focused: true, settings: reduced })
+    if (badges() !== ',,,') faults.push('Peer badges inside focused card')
+    await sync({ sample: telemetry, settings: reduced })
+    if (badges() !== ',,,') faults.push('Stale peer badges without topology')
+
+    // Card-level traffic does not identify an endpoint, even with a known
+    // NVLink relation. Only a reported endpoint rate enables that track.
+    const { buildModel } = await import('/src/twin/model.ts')
+    const holder = document.createElement('div')
+    const link = { from: 1, to: 2, kind: 'NV4' }
+    const info = {
+      ...props,
+      sample: {
+        ...telemetry,
+        gpus: telemetry.gpus.map((g) => ({ ...g, nvTx: 722, nvRx: 410 })),
+        links: [{ from: 0, to: 1, kind: 'PHB' }, link],
+      },
+    }
+    const model = buildModel(holder, () => info)
+    const tracks = model.root.children.filter((o) => o.userData.pick?.type === 'link')
+    model.update(0, 0, 1)
+    if (tracks.length !== 1 || tracks[0].visible) faults.push('Unmeasured inter-device track')
+    link.reverse = 10
+    model.update(0, 0, 1)
+    const rates = tracks[0]?.material.uniforms.traffic.value
+    if (!tracks[0]?.visible || rates.x !== 0 || rates.y <= 0) faults.push('Endpoint direction lost')
+    link.reverse = null
+    model.update(0, 0, 1)
+    if (tracks[0]?.visible || rates?.lengthSq()) faults.push('Stale inter-device track')
+    model.dispose()
 
     const { flow } = await import('/src/twin/flow.ts')
     const bus = flow({ x: 0, z: 0 }, { x: 1, z: 0 }, 'pcie')

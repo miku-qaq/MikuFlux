@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib'
 import { strict as assert } from 'node:assert'
 import { preview } from 'vite'
 import { chromium } from 'playwright-core'
@@ -127,6 +128,7 @@ try {
   request = (await posts()).filter((m) => m.type === 'traceStart').at(-1)
   await frame({ status: 'error', reason: 'auth' })
   await $('.stream-note[role=alert]').waitFor()
+  assert.match(await $('.stream-note[role=alert]').innerText(), /认证失败/)
   assert.ok(await $('.stream-start').isEnabled())
   console.log(
     'PASS · measured MoE replay, explicit subscription, wrong host, stale request, lossless freeze, export, rotation, stopped feed and auth errors',
@@ -211,6 +213,21 @@ try {
     ],
   })
   await page.waitForFunction(() => document.querySelector('.stream-host button')?.innerText.includes('GPU 1'))
+  await $('.cs-board canvas').waitFor()
+  assert.match(await $('.cs-match').innerText(), /GPU 1[\s\S]*39%/)
+  await $('.cs-picker button').last().click()
+  await $('.stream-panel .mf-trace-canvas canvas').first().waitFor()
+  await $('.cs-picker button').first().click()
+  await $('.cs-board canvas').waitFor()
+  await $('.stream-freeze').click()
+  await $('.stream-panel .cs-board canvas').waitFor()
+  await $('.stream-combined').click()
+  const capture = JSON.parse((await posts()).filter((m) => m.type === 'save').at(-1).text)
+  assert.equal(capture.mikufluxHardware.samples.length, 1)
+  assert.equal(capture.mikufluxHardware.samples[0].remoteTs, epoch - 100)
+  assert.equal(capture.mikufluxHardware.samples[0].gpus[1].uuid, uuid)
+  assert.ok(!JSON.stringify(capture.mikufluxHardware).includes(host))
+  await $('.stream-resume').click()
   await frame({ events: later })
   await $('.stream-host button').waitFor({ state: 'detached' })
   await $('select[aria-label="训练任务"]').selectOption('run:moe-cpu')
@@ -220,6 +237,113 @@ try {
   await $('.mf-chip-tag').filter({ hasText: '39%' }).first().waitFor()
   assert.match(await $('.inspector .metric strong').first().innerText(), /39%/)
   assert.equal((await posts()).filter((m) => m.type === 'traceStop').length, 1)
+  await $('[data-page=trace]').click()
+  await $('.stream-panel .vx-header button').first().click()
+  await $('.vx-trace input[type=file]').setInputFiles({
+    name: 'capture.trace.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(capture)),
+  })
+  await $('.correlated-scene .cs-board canvas').waitFor()
+  assert.match(await $('.cs-head').innerText(), /离线/)
+  assert.equal(await $('.stream-host button').count(), 0)
+  await $('.tp-graph').press('Home')
+  await $('.tp-graph').press('End')
+  await $('.tp-graph').press('ArrowLeft')
+  await page.waitForFunction(() => document.querySelector('.cs-match')?.textContent.includes('GPU 1'))
+  await $('.vx-trace:visible').evaluate((e) => e.scrollTo(0, 0))
+  await shot('joint')
+  const invalid = structuredClone(capture)
+  invalid.mikufluxHardware.samples[0].interval = 0
+  await $('.vx-trace input[type=file]').setInputFiles({
+    name: 'bad.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(invalid)),
+  })
+  await $('.vx-file-error').waitFor()
+  assert.match(await $('.vx-file-error').innerText(), /硬件采样/)
+  assert.equal(await $('.cs-board canvas').count(), 1)
+  console.log(
+    'PASS · combined capture, offline hardware and event views, invalid capture preserves previous data',
+  )
+  // A long pause separates two fully marked training steps. Only the
+  // playback clock may compress it. Marker time remains in microseconds.
+  const steps = [1, 2].flatMap((step) => {
+    const start = epoch * 1000 + (step - 1) * 300000
+    return [
+      ['Training Step ' + step, 0, 10000],
+      ['Forward', 500, 3000],
+      ['Backward', 4000, 3000],
+      ['Optimizer Step', 8000, 1200],
+    ].map(([name, offset, dur]) => ({
+      name,
+      ts: start + offset,
+      ph: 'X',
+      dur,
+      pid: 1,
+      tid: 1,
+      args: { rank: 0, step, device: uuid, run: 'step-test', ...(offset === 0 ? { loss: 4 - step } : {}) },
+    }))
+  })
+  await $('.vx-trace input[type=file]').setInputFiles({
+    name: 'stream.jsonl.gz',
+    mimeType: 'application/gzip',
+    buffer: gzipSync(steps.map((e) => JSON.stringify(e)).join('\n')),
+  })
+  await $('.vx-tracks canvas').waitFor()
+  await $('.vx-trace .vx-segment button').nth(1).click()
+  const track = $('.tp-graph:visible')
+  await track.press('Home')
+  assert.equal(await track.getAttribute('aria-valuemax'), '310000')
+  await $('.tp-equal').click()
+  assert.equal(await $('.tp-equal').getAttribute('aria-pressed'), 'true')
+  await $('.tp-controls select').selectOption('0')
+  assert.equal(await $('.tp-equal').getAttribute('aria-pressed'), 'false')
+  await $('.tp-equal').click()
+  assert.equal(await $('.tp-controls select').inputValue(), '20')
+  await $('.tp-skip').click()
+  assert.equal(await $('.tp-equal').getAttribute('aria-pressed'), 'false')
+  assert.equal(await $('.tp-skip').getAttribute('aria-pressed'), 'true')
+  await $('.tp-controls select').selectOption('0')
+  await $('.tp-play').click()
+  await page.waitForFunction(
+    () => document.querySelector('.tp-graph')?.getAttribute('aria-valuenow') === '310000',
+  )
+  await $('.tp-single').click()
+  assert.equal(await track.getAttribute('aria-valuemin'), '300000')
+  assert.equal(await track.getAttribute('aria-valuemax'), '310000')
+  assert.equal(await $('.tp-controls select').inputValue(), '5')
+  assert.equal(await $('.tp-play').innerText(), '暂停')
+  await $('.tp-play').click()
+  await $('.vx-trace button').filter({ hasText: '完整范围' }).first().click()
+  assert.equal(await track.getAttribute('aria-valuemin'), '0')
+  assert.equal(await $('.tp-play').innerText(), '播放')
+  await $('.remote-entry').click()
+  await $('.stream-start').click()
+  request = (await posts()).filter((m) => m.type === 'traceStart').at(-1)
+  await frame({ events: steps.slice(0, 7) })
+  assert.match(await $('.stream-step').innerText(), /第 1 步/)
+  await frame({ events: steps.slice(7) })
+  await $('.stream-step').filter({ hasText: '第 2 步' }).click()
+  assert.equal(await track.getAttribute('aria-valuemin'), '300000')
+  assert.equal(await track.getAttribute('aria-valuemax'), '310000')
+  await $('.tp-play:visible').click()
+  await $('.tp-phase:visible').nth(1).click()
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('.cs-board .mf-chip-tag')].some((e) => e.textContent.includes('反向传播')),
+  )
+  await $('.tp-phase:visible').nth(2).click()
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('.cs-board .mf-chip-tag')].some((e) =>
+      e.textContent.includes('优化器更新'),
+    ),
+  )
+  assert.match(await $('.cs-match:visible').innerText(), /GPU 1[\s\S]*39%/)
+  await $('.stream-resume').click()
+  await $('.stream-list').waitFor()
+  console.log(
+    'PASS · JSONL.GZ import, skip gaps, single-step review, latest complete step and return to live',
+  )
   assert.ok(!(await posts()).some((m) => m.type === 'connect'))
   assert.deepEqual(errors, [])
   console.log(

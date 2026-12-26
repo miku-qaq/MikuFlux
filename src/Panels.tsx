@@ -14,6 +14,7 @@ import {
 import type { Host, Lang, RenderSettings } from './types'
 import { fmt, gib, online, percent, rate, stamp, summary } from './model'
 import { canConnect, connectionLabel, Icon, Meter, Select, statusText, Toggle } from './ui'
+import { connectionHelp } from './connectionHelp'
 import { defaults, message, type Alarm, type Rules } from './alerts'
 import { native, send } from './desktop'
 import { initialAppearance, type Appearance } from './theme'
@@ -331,7 +332,7 @@ export function Overview({
                 </button>
               )}
             </header>
-            {h.error && <p>{h.error}</p>}
+            {connectionHelp(h, lang) && <p>{connectionHelp(h, lang)}</p>}
             {s && (
               <>
                 <div className="summary">

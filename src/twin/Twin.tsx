@@ -1,13 +1,15 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { TwinProps } from '../types'
 import { engine } from './engine'
 import { studio } from './palette'
+import PeerTopology from './PeerTopology'
 
 export function Twin(props: TwinProps) {
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<ReturnType<typeof engine> | null>(null)
   const [failed, setFailed] = useState(false)
   const [ready, setReady] = useState(false)
+  const preview = useCallback((id: number | null) => view.current?.preview(id), [])
   useLayoutEffect(() => {
     const fail = (err: unknown) => {
       console.error('Digital Twin rendering failed', err)
@@ -37,6 +39,13 @@ export function Twin(props: TwinProps) {
         color: studio[props.theme].label.text,
       }}
     >
+      {ready && !failed && !props.cluster && props.selected != null && (
+        <PeerTopology
+          {...props}
+          key={JSON.stringify([props.sample?.host, props.selected, props.focused])}
+          preview={preview}
+        />
+      )}
       {!failed && !ready && (
         <div className="preparing" role="status">
           <img src="./logo.svg" width="30" height="30" alt="" />

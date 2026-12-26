@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { activity, advancePhase } from './activity'
 import { Parts, Components, solid, plane } from './geometry'
-import type { GPU, RenderSettings } from '../types'
+import type { GPU, RenderSettings, PhaseMark } from '../types'
 import { studio, type Surface } from './palette'
 
 export const isHBM = (gpu: GPU) =>
@@ -118,16 +118,34 @@ export function gpuPackage(parts: ReturnType<typeof buildPackage>, id: number) {
     new T.ShaderMaterial({
       transparent: true,
       depthWrite: false,
-      uniforms: { gain: { value: 1 } },
+      uniforms: {
+        gain: { value: 1 },
+        peer: { value: 0 },
+        progress: { value: -1 },
+        accent: { value: new T.Vector3() },
+      },
       vertexShader: `varying vec2 st; void main(){st=uv;
       gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.);}`,
-      fragmentShader: `varying vec2 st; uniform float gain;
+      fragmentShader: `varying vec2 st; uniform float gain,peer,progress; uniform vec3 accent;
       void main(){
         vec2 a=abs(st-.5)*vec2(3.735,3.14);
         float d=max(max(a.x-1.838,a.y-1.54),a.x+a.y-3.16);
         float aa=max(.006,fwidth(d)*.6);
-        float k=1.-smoothstep(.014-aa,.014+aa,abs(d));
-        gl_FragColor=vec4(.31,.88,.83,k*gain);
+        float weight=progress>=0. ? .032 : .014+.004*peer;
+        float k=1.-smoothstep(weight-aa,weight+aa,abs(d));
+        // Fixed corner marks, never a path between cards or a signal.
+        float corners=smoothstep(2.79,2.85,a.x+a.y);
+        if(progress>=0.) {
+          // A clockwise time indicator around the package, isolated from die and I/O shaders.
+          vec2 p=st-.5;
+          float turn=fract(atan(p.x,p.y+1e-6)/6.2831853+1.);
+          float lit=1.-step(progress,turn);
+          float tip=1.-smoothstep(.002,.028,abs(turn-progress));
+          gl_FragColor=vec4(mix(accent,vec3(1.),tip), k*(.21+.79*max(lit,tip)));
+        } else {
+          gl_FragColor=vec4(mix(vec3(.31,.88,.83),vec3(.76,.821,.875),peer),
+            k*gain*mix(1.,corners,peer));
+        }
       }`,
     }),
   )
@@ -157,6 +175,8 @@ export function gpuPackage(parts: ReturnType<typeof buildPackage>, id: number) {
     time: number,
     dt: number,
     blend: number,
+    peer = false,
+    mark?: PhaseMark,
   ) {
     const palette = studio[theme]
     const dim = focused && !selected
@@ -187,8 +207,17 @@ export function gpuPackage(parts: ReturnType<typeof buildPackage>, id: number) {
     indicator.material.color
       .set(util < 0 ? '#677180' : fill > 0.94 ? '#ffb86b' : util === 0 ? '#30625f' : '#5ae9d0')
       .multiplyScalar(gain)
-    edge.visible = selected || hovered
-    edge.material.uniforms.gain.value = selected ? 0.91 : 0.49
+    edge.visible = selected || hovered || peer
+    edge.position.y = mark ? 0.31 : peer ? 0.146 : 0.023
+    const u = edge.material.uniforms
+    u.progress.value = mark?.progress ?? -1
+    if (mark) {
+      if (mark.phase === 'Forward') u.accent.value.set(0.18, 0.98, 0.84)
+      else if (mark.phase === 'Backward') u.accent.value.set(0.36, 0.65, 1)
+      else u.accent.value.set(0.77, 0.52, 1)
+    }
+    edge.material.uniforms.peer.value = Number(peer)
+    edge.material.uniforms.gain.value = selected ? 0.91 : peer ? (hovered ? 1 : 0.64) : 0.49
   }
   return { root, pick, update }
 }

@@ -14,6 +14,25 @@ ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes your-alias \
   'command -v python3 && python3 --version; command -v nvidia-smi; command -v npu-smi'
 ```
 
+### SSH 拒绝登录时
+
+硬件采集和训练事件订阅都使用非交互式 OpenSSH。终端里手动输入密码、密钥口令或确认提示后能登录，仍可能无法从应用连接。只有 `Permission denied` 或 `Permission denied (publickey)` 时，无法据此判断钥匙串是否锁定、代理是否有密钥，也无法确定服务器拒绝的具体原因。
+
+先核对别名指向的登录账号和预期密钥。若刚刚锁屏，且平时依赖 macOS 钥匙串提供密钥口令，请先解锁 Mac 并确认登录钥匙串可用。若使用 SSH Agent，可在自己的终端用 `ssh-add -l` 查看当前代理提供的身份。该命令可能显示指纹和注释，请勿公开输出。应用与终端也可能使用不同代理。代理未加载身份时，OpenSSH 仍有可能通过已配置的密钥和钥匙串完成登录。
+
+| 诊断码 | 本次 OpenSSH 输出中的线索 | 建议检查 |
+|---|---|---|
+| `auth` | 登录被拒绝或没有剩余认证方法，原因未定 | 先按上述步骤检查账号、登录密钥和所用的解锁方式 |
+| `authKeychain` | 明确报告钥匙串状态异常或系统禁止交互 | 解锁 Mac，检查登录钥匙串及密钥口令是否可用 |
+| `authAgentEmpty` | 代理明确报告没有可用身份 | 若依赖代理，确认预期密钥已在当前代理中加载 |
+| `authAgent` | 无法连接代理，或代理拒绝签名 | 检查代理是否可用，是否允许用预期身份签名 |
+| `authLimit` | 服务器报告认证尝试次数过多 | 核对该别名实际提供的身份，确认是否需要为该别名限制 `IdentitiesOnly` |
+| `authIdentity` | SSH 报告指定的登录密钥无法访问、解密或加载 | 核对该别名的 `IdentityFile`、文件权限和解锁方式 |
+
+认证失败会停止自动重试。解决问题后再手动重连。若提示主机指纹验证失败，请先确认服务器身份，不要关闭主机密钥校验。
+
+诊断只使用该次 SSH 进程标准错误的最后 16 KiB，首个有效响应到达后清空启动警告。MikuFlux 不为诊断另开连接，不主动查询钥匙串、列举代理身份或读取私钥。传给界面的诊断内容只包含固定消息和分类码，原始日志、密钥路径、指纹与登录标识不会从错误输出透传。具体提示依赖 OpenSSH 版本和输出内容，不能替代逐项核验。
+
 ### 别名和连接边界
 
 - [Collector.swift](../native/Collector.swift) 只枚举具体别名，支持多个名字、引号、空格、等号、普通文件及符号链接、递归 Include 和 glob。用户配置里的相对路径从 `~/.ssh/` 开始。列表过滤通配模式、排除模式和以连字符开头的值，允许字母、数字、下划线、点、冒号、连字符，最多 255 字节。限制每个配置文件 2 MiB、最多 512 个文件和 16 层递归。路径展开支持 `~`、`%d` 和 HOME 变量。条件 Include 的候选项可能出现在列表中，复杂变量和动态生成的别名可能缺失。
@@ -65,7 +84,7 @@ bash tests/store.sh
 ```
 
 - [Python 回归](../tests/collector_probe.py)包含 NVIDIA 新旧查询字段、部分句柄失效、设备消失与恢复、身份冲突、错误退出的部分输出、MIG、dmon 列序与单位、拓扑与端点变化、计数器差分、昇腾 910A/B 合成样例及 Linux 指标。
-- [Swift 连接回归](../tests/collectorBridge.swift)用临时配置、模拟 SSH 子进程及固定 nvidia-smi 输出检验两台主机独立采样、命令参数边界、部分设备缺测、数值边界、错误脱敏、重连、间隔切换和过期样本过滤。该测试不访问真实 SSH 主机。
+- [Swift 连接回归](../tests/collectorBridge.swift)用临时配置、模拟 SSH 子进程及固定 nvidia-smi 输出检验两台主机独立采样、命令参数边界、部分设备缺测、数值边界、认证原因分类、错误脱敏、登录后旧警告隔离、重连、间隔切换和过期样本过滤。该测试不访问真实 SSH 主机、钥匙串或 SSH Agent。
 - [SQLite 回归](../tests/store.swift)覆盖读写、重开、时间边界、容量、主机隔离、去重、分批与取消、命令及 DEMO 隔离。
 - 新增采集后端时，在 probe.py 中实现 DeviceProvider 的 sample 与 close，并在 discover 中按设备能力选择。扩展字段需同步调整 ProbeWire 的白名单、TypeScript 契约和缺测测试。默认优先 NVIDIA，没有 NVIDIA 工具时才检查昇腾，混合厂商同机并发采集、DCGM、MIG 实例拆分和 NPU 其他表格版本尚未覆盖。
 

@@ -415,7 +415,7 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
       if type == "saveRecorder" {
         panel.nameFieldStringValue = "mikuflux_events.py"
       } else if data["stream"] as? Bool == true {
-        panel.nameFieldStringValue = "MikuFlux-stream.trace.json"
+        panel.nameFieldStringValue = data["combined"] as? Bool == true ? "MikuFlux-joint.trace.json" : "MikuFlux-stream.trace.json"
       } else if data["training"] as? Bool == true {
         panel.nameFieldStringValue = "MikuFlux-CPU.trace.json"
       } else {

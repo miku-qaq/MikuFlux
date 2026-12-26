@@ -53,7 +53,13 @@ export function useSources(options: Options) {
     send(on ? 'connect' : 'disconnect', { host: name, interval })
     setFleet((old) => ({
       ...old,
-      [name]: { ...old[name], status: on ? 'connecting' : 'offline', error: undefined, sample: undefined },
+      [name]: {
+        ...old[name],
+        status: on ? 'connecting' : 'offline',
+        error: undefined,
+        reason: undefined,
+        sample: undefined,
+      },
     }))
   }
   useEffect(() => {
@@ -124,6 +130,7 @@ export function useSources(options: Options) {
             status: 'online',
             sample: s,
             error: undefined,
+            reason: undefined,
             rows: append(h.rows, s, Math.max(900000, o.range * 1000)),
           }))
           break
@@ -138,6 +145,7 @@ export function useSources(options: Options) {
           update(e.host, (h) => ({
             status: e.status,
             error: e.error,
+            reason: e.reason,
             retrying: e.retrying,
             sample: e.status === 'online' ? h.sample : undefined,
           }))

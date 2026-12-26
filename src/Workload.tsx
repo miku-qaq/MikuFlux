@@ -1,5 +1,5 @@
-import { Activity, Workflow } from 'lucide-react'
-import { fmt, summary } from './model'
+import { Activity, Workflow, Focus } from 'lucide-react'
+import { fmt, summary, torchDevice } from './model'
 import type { Lang, Sample } from './types'
 
 export default function Workload({
@@ -7,14 +7,17 @@ export default function Workload({
   lang,
   inspect,
   trace,
+  focus,
 }: {
   sample: Sample
   lang: Lang
   inspect: () => void
   trace: () => void
+  focus: (index: number) => void
 }) {
   const z = lang === 'zh'
   const p = sample.processes
+  const card = torchDevice(sample)
   const count = p == null ? '—' : new Set(p.map((proc) => proc.pid)).size
   const torch = new Set(p?.filter((proc) => proc.framework).map((proc) => proc.pid))
   const autograd = p?.some((proc) => proc.framework === 'pytorch-autograd')
@@ -33,16 +36,30 @@ export default function Workload({
         <span>
           {torch.size || count} {z ? '进程' : 'processes'}
         </span>
-        <span className="workload-avg">
-          {z ? '平均' : 'Avg'} <strong>{fmt(summary(sample).util, '%')}</strong>
-        </span>
+        {!card && (
+          <span className="workload-avg">
+            {z ? '平均' : 'Avg'} <strong>{fmt(summary(sample).util, '%')}</strong>
+          </span>
+        )}
       </button>
+      {card && (
+        <button
+          className="workload-device"
+          title={
+            z
+              ? '聚焦有 PyTorch 进程的设备 · 百分比为整卡利用率'
+              : 'Focus device with PyTorch processes · whole device utilization'
+          }
+          onClick={() => focus(card.index)}
+        >
+          <Focus size={13} />
+          {card.vendor === 'NVIDIA' ? 'GPU' : 'NPU'} {card.index} <strong>{fmt(card.util, '%')}</strong>
+        </button>
+      )}
       <button
         className="trace-shortcut"
         onClick={trace}
-        title={
-          z ? '导入本地 PyTorch Profiler / Chrome Trace' : 'Open a local PyTorch Profiler or Chrome trace'
-        }
+        title={z ? '导入已有训练记录或订阅远程事件' : 'Import a trace or subscribe to a remote stream'}
       >
         <Workflow size={14} />
         {z ? '算子追踪' : 'Trace'}

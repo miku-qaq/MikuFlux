@@ -1,3 +1,5 @@
+import { readHardware } from './traceHardware.ts'
+import type { Sample } from '../types'
 import { decodePerfetto } from './perfetto.ts'
 // Chrome Trace event timestamps and durations are in microseconds, even if
 // displayTimeUnit asks a viewer to format the axis in another unit.
@@ -30,6 +32,7 @@ export interface Span {
   loss?: number
 }
 export interface TraceData {
+  samples?: Sample[]
   events: Span[]
   origin: number
   duration: number
@@ -164,7 +167,8 @@ export function parseTrace(data: unknown): TraceData {
     span.start -= origin
     span.end -= origin
   }
-  return { events, origin, duration: last - origin, skipped }
+  const samples = readHardware(root.mikufluxHardware)
+  return { events, origin, duration: last - origin, skipped, ...(samples ? { samples } : {}) }
 }
 
 type Interval = [number, number]
@@ -254,6 +258,23 @@ export async function readTrace(file: File, budget: number) {
     const result = decodePerfetto(raw)
     const data = parseTrace(result)
     data.skipped += result.skipped
+    return { data, bytes }
+  }
+  if (/\.jsonl(?:\.gz)?$/i.test(file.name)) {
+    const entries: Raw[] = []
+    let skipped = 0
+    for (const match of text.matchAll(/[^\r\n]+/g)) {
+      if (!match[0].trim()) continue
+      try {
+        const e = record(JSON.parse(match[0]))
+        if (e.ph === 'X') entries.push(e)
+        else skipped++
+      } catch {
+        skipped++
+      }
+    }
+    const data = parseTrace(entries)
+    data.skipped += skipped
     return { data, bytes }
   }
   return { data: parseTrace(JSON.parse(text)), bytes }

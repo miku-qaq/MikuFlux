@@ -248,7 +248,11 @@ final class TraceStream {
             if count <= 0 {
                 session.readers[slot].cancel()
                 session.ends += 1
-                if session.ends == 2 { self.finish("error", Self.failure(session.stderr)) }
+                if session.ends == 2 {
+                    let issue = SSHFailure.classify(String(decoding: session.stderr, as: UTF8.self),
+                                                    afterLogin: !session.lastStatus.isEmpty)
+                    self.finish("error", issue.streamReason)
+                }
                 return
             }
             if DispatchTime.now() >= session.window + .seconds(1) {
@@ -260,7 +264,7 @@ final class TraceStream {
             session.bytes += count
             guard session.bytes <= 512 * 1024 else { return self.finish("error", "limited") }
             if error {
-                session.stderr.append(contentsOf: data.prefix(min(count, 16_384 - session.stderr.count)))
+                SSHFailure.capture(data.prefix(count), in: &session.stderr)
             } else {
                 session.buffer.append(contentsOf: data.prefix(count))
                 self.drain(session)
@@ -283,6 +287,7 @@ final class TraceStream {
             else { return finish("error", "protocol") }
             let reason = frame["reason"] as? String
             if status == "error" { return finish("error", reason) }
+            if session.lastStatus.isEmpty { session.stderr.removeAll() }
             session.timer.schedule(deadline: .now() + heartbeatTimeout)
             // Idle heartbeats keep SSH healthy without waking WebKit every second.
             if status != session.lastStatus || status == "reset" ||
@@ -294,18 +299,5 @@ final class TraceStream {
             session.lastReason = reason
         }
         if session.buffer.count > TraceWire.lineLimit { finish("error", "oversize") }
-    }
-
-    private static func failure(_ data: Data) -> String {
-        let text = String(decoding: data, as: UTF8.self).lowercased()
-        if text.contains("host key verification failed") || text.contains("host identification has changed")
-            || text.contains("strict checking") { return "hostKey" }
-        if text.contains("permission denied") || text.contains("authentication failed")
-            || text.contains("too many authentication failures") { return "auth" }
-        if text.contains("python3:") || text.contains("python3 not found") || text.contains("syntaxerror") {
-            return "python"
-        }
-        if text.contains("timed out") { return "timeout" }
-        return "ssh"
     }
 }

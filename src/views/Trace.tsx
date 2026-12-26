@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
 import { ChartGantt, ChevronLeft, ChevronRight, Play, RotateCcw, Search, X } from 'lucide-react'
 import type { Lang } from '../types'
+import { deviceLabel } from '../model.ts'
 import { useTheme } from '../theme'
 import { Empty } from './shared'
 import { overlap } from './traceParser'
@@ -43,7 +44,7 @@ function names(list: Span[], field: 'rank' | 'device') {
 }
 function laneName(e: Span) {
   const rank = e.rank ? 'R' + e.rank : 'P' + (e.pid || '?')
-  const device = e.device ? ' · D' + e.device : ''
+  const device = e.device ? ' · D' + deviceLabel(e.device) : ''
   if (e.track) return (e.trackName || 'Track ' + e.track) + ' · ' + rank
   return (
     (e.run ? e.run + ' · ' : '') + rank + device + (e.stream ? ' · S' + e.stream : ' · T' + (e.tid || '?'))
@@ -245,9 +246,10 @@ function Pager({
 }
 
 export default function TraceResult({
-  timing,
+  timing: feedTiming,
   initialCursor,
   initialSelection,
+  initialStep,
   data,
   lang,
   local,
@@ -257,6 +259,7 @@ export default function TraceResult({
   timing?: Timing
   initialCursor?: number
   initialSelection?: Span
+  initialStep?: Span
   data: TraceData
   lang: Lang
   local: boolean
@@ -265,17 +268,23 @@ export default function TraceResult({
 }) {
   const z = lang === 'zh'
   const colors = eventColors[useTheme()]
+  const timing = feedTiming ?? (data.samples ? { host: 'recording', samples: data.samples } : undefined)
   const [rank, setRank] = useState('')
   const [device, setDevice] = useState('')
   const [q, setQuery] = useState('')
   const [selection, setSelection] = useState<Span | undefined>(initialSelection)
-  const [playback, setPlayback] = useState(!initialSelection && (local || initialCursor != null))
-  const initial = useRef(local)
+  const [playback, setPlayback] = useState(
+    !initialSelection && (local || !!data.samples || initialCursor != null),
+  )
+  const initial = useRef(local || !!initialStep)
   const bookmark = useRef<number | undefined>(initialCursor)
   useEffect(() => {
     initial.current = false
   }, [])
-  const [range, setRange] = useState<Range>([0, data.duration])
+  const [range, setRange] = useState<Range>(
+    initialStep ? [initialStep.start, initialStep.end] : [0, data.duration],
+  )
+  const [single, setSingle] = useState(!!initialStep)
   const [page, setPage] = useState(
     initialSelection ? Math.max(0, Math.floor(data.events.indexOf(initialSelection) / pageSize)) : 0,
   )
@@ -299,15 +308,20 @@ export default function TraceResult({
   const search = z ? '筛选事件名称' : 'Filter event names'
   const legend = z ? ['计算', '通信', '阶段', '其他'] : ['Compute', 'Communication', 'Phase', 'Other']
   function reset() {
+    initial.current = false
+    setSingle(false)
     bookmark.current = undefined
     setPage(0)
     setSelection(undefined)
   }
-  function zoom(next: Range) {
+  function zoom(next: Range, playStep = false) {
     setRange(next)
     reset()
+    setSingle(playStep)
+    initial.current = playStep
   }
   function inspect(event: Span) {
+    initial.current = false
     let index = filtered.indexOf(event)
     if (index === -1) {
       setQuery('')
@@ -357,7 +371,7 @@ export default function TraceResult({
           <option value="">{z ? '全部设备' : 'All devices'}</option>
           {devices.map((d) => (
             <option key={d} value={d}>
-              {z ? '设备' : 'Device'} {d}
+              {z ? '设备' : 'Device'} {deviceLabel(d)}
             </option>
           ))}
         </select>
@@ -415,6 +429,8 @@ export default function TraceResult({
         {toolbar}
         <TracePlayback
           timing={timing}
+          single={single}
+          focusStep={(s) => zoom([s.start, s.end], true)}
           origin={data.origin}
           key={JSON.stringify([rank, device, start, end])}
           events={group}
@@ -544,7 +560,7 @@ export default function TraceResult({
                   </button>
                 </td>
                 <td>{event.rank || '—'}</td>
-                <td>{event.device || '—'}</td>
+                <td title={event.device}>{deviceLabel(event.device) || '—'}</td>
                 <td>{event.stream || '—'}</td>
                 <td>{+event.start.toFixed(3)}</td>
                 <td>{+(event.end - event.start).toFixed(3)}</td>

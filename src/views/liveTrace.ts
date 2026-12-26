@@ -1,3 +1,4 @@
+import { gpuIdentity } from '../model.ts'
 import type { Host, Sample } from '../types'
 import type { StreamMessage } from '../desktop'
 import { parseTrace, type Span } from './traceParser.ts'
@@ -11,7 +12,7 @@ export interface Connections {
 export interface Timing {
   host: string
   samples: Sample[]
-  locate: Connections['locate']
+  locate?: Connections['locate']
 }
 export type Packet = Record<string, unknown> & {
   ts: number
@@ -96,10 +97,9 @@ export function viewRun(records: Packet[], pinned?: string) {
 }
 // CUDA visible ordinals, ranks, PCI addresses and MIG handles are not physical GPU identities.
 export function deviceAtSample(sample: Sample, devices: string[]) {
-  const ids = new Set(devices)
-  const id = devices[0]
-  if (ids.size !== 1 || !/^GPU-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) return
-  const matches = sample.gpus.filter((gpu) => gpu.vendor === 'NVIDIA' && gpu.uuid === id)
+  const id = gpuIdentity(devices[0])
+  if (!id || devices.some((device) => gpuIdentity(device) !== id)) return
+  const matches = sample.gpus.filter((gpu) => gpu.vendor === 'NVIDIA' && gpuIdentity(gpu.uuid) === id)
   if (matches.length === 1) return matches[0].index
 }
 export function sameHostSampleIndex(samples: Sample[], host: string) {

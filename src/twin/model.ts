@@ -7,6 +7,7 @@ import { createLabel, type Label } from './labels'
 import { buildPackage, gpuPackage, isHBM } from './package'
 import type { Sample, TwinProps } from '../types'
 import { studio } from './palette'
+import { isNVLink, peerRelations } from './peers'
 
 type Pick = { type: 'gpu' | 'link' | 'host'; key: number }
 export function topology(p: TwinProps) {
@@ -15,7 +16,9 @@ export function topology(p: TwinProps) {
     : JSON.stringify([
         p.sample?.host,
         p.sample?.gpus.map((g) => [g.index, isHBM(g)]),
-        p.sample?.links.map((l) => [l.kind, l.from, l.to]),
+        // Only renderable tracks require geometry. Their array indices are
+        // retained for picking. PCIe class changes leave the camera alone.
+        p.sample?.links.flatMap((l, i) => (isNVLink(l.kind) ? [[i, l.kind, l.from, l.to]] : [])),
       ])
 }
 
@@ -26,6 +29,8 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
     labels: Label[] = []
   const grid = layout(cluster ? hosts.length : (sample?.gpus.length ?? 0), cluster)
   let compact = false
+  let peers = peerRelations(undefined, null)
+  let previousSelection: number | null = null
   let lastSample: Sample | undefined
   const processes = new Map<number, Set<number>>()
   function refreshProcesses(sample?: Sample) {
@@ -154,15 +159,39 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
       ticks.push((p, time, dt, blend, hit, detail) => {
         const g = p.sample!.gpus[i]
         const selected = p.selected === id
-        const hovered = hit?.type === 'gpu' && hit.key === id
-        label.data(g, selected || hovered, p.lang === 'zh', p.theme, compact, processes.get(id)?.size)
-        item.update(g, selected, hovered, p.focused, !!detail, p.settings, p.theme, time, dt, blend)
+        const hovered = !p.focused && hit?.type === 'gpu' && hit.key === id
+        const mark = p.phaseMark?.index === id && selected ? p.phaseMark : undefined
+        const peer = p.focused ? undefined : peers.get(id)
+        label.data(
+          g,
+          selected || hovered,
+          p.lang === 'zh',
+          p.theme,
+          compact,
+          processes.get(id)?.size,
+          peer?.link.kind,
+          mark?.phase,
+        )
+        item.update(
+          g,
+          selected,
+          hovered,
+          p.focused,
+          !!detail,
+          p.settings,
+          p.theme,
+          time,
+          dt,
+          blend,
+          !!peer,
+          mark,
+        )
         local.mesh.visible = g.tx !== null || g.rx !== null
         local.update(g.tx, g.rx, dt, p.settings.glow, p.focused && !selected ? 0.26 : 1)
       })
     })
     sample.links.forEach(({ from, to, kind }, i) => {
-      if (!/^NV/i.test(kind) || from === to) return
+      if (!isNVLink(kind) || from === to) return
       const a = grid.slots[sample.gpus.findIndex((g) => g.index === from)]
       const b = grid.slots[sample.gpus.findIndex((g) => g.index === to)]
       if (!a || !b) return
@@ -171,6 +200,7 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
       target(path.mesh, 'link', i)
       ticks.push((p, _time, dt, _blend, hit) => {
         const link = p.sample!.links[i]
+        path.mesh.visible = link.forward != null || link.reverse != null
         const hover = hit?.type === 'link' && hit.key === i
         path.update(link.forward, link.reverse, dt, p.settings.glow, hover ? 1.5 : p.focused ? 0.6 : 1)
       })
@@ -179,17 +209,38 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
   const raycaster = new T.Raycaster()
   function pick(x: number, y: number, camera: T.Camera): Pick | undefined {
     raycaster.setFromCamera(new T.Vector2(x, y), camera)
-    return raycaster.intersectObjects(targets, false)[0]?.object.userData.pick
+    return raycaster
+      .intersectObjects(targets, false)
+      .find(({ object }) => object.userData.pick.type !== 'link' || object.visible)?.object.userData.pick
   }
   function update(time: number, dt: number, blend: number, hit: Pick | undefined, detail: boolean) {
     const p = props()
-    if (!p.cluster) refreshProcesses(p.sample)
-    compact = labels.length >= 12 || (labels.length >= 7 && parent.clientWidth < (processes.size ? 990 : 780))
+    if (!p.cluster) {
+      if (p.sample !== lastSample || previousSelection !== p.selected) {
+        previousSelection = p.selected
+        peers = peerRelations(p.sample, p.selected)
+      }
+      refreshProcesses(p.sample)
+    }
+    compact =
+      labels.length >= 12 ||
+      (labels.length >= 7 && parent.clientWidth < (processes.size ? 990 : 780)) ||
+      (peers.size > 0 && !p.focused && parent.clientWidth < 550)
     for (const tick of ticks) tick(p, time, dt, blend, hit, detail)
   }
   function dispose() {
     labels.forEach((l) => l.dispose())
     disposeGraph(root)
   }
-  return { root, grid, labels, pick, update, dispose }
+  return {
+    root,
+    grid,
+    labels,
+    pick,
+    update,
+    dispose,
+    get hasPeers() {
+      return !!peers.size
+    },
+  }
 }

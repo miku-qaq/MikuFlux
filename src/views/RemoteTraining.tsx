@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { ArrowLeft, Radio, Pause, Play, Download, Square, ChevronRight, FileClock } from 'lucide-react'
 import type { Lang } from '../types'
+import { authHints } from '../connectionHelp'
 import { send, type StreamMessage } from '../desktop'
 import {
   startFeed,
@@ -14,7 +15,10 @@ import {
 } from './liveTrace'
 import type { TraceData, Span } from './traceParser'
 import TraceResult, { time } from './Trace'
-import TraceScene from '../twin/TraceScene'
+import CorrelatedScene from './CorrelatedScene'
+import { lastFullStep } from './traceSteps'
+import { exportHardware } from './traceHardware'
+import type { Sample } from '../types'
 import LossTrend from './LossTrend'
 import ParallelSchedule from './ParallelSchedule'
 import RouteMap from './RouteMap'
@@ -22,7 +26,15 @@ import ModelFlow from './ModelFlow.tsx'
 import HostSample from './HostSample'
 import './remote-training.css'
 
-type Snapshot = { data: TraceData; cursor: number; event?: Span; raw: unknown[]; run: string }
+type Snapshot = {
+  samples: Sample[]
+  data: TraceData
+  cursor: number
+  event?: Span
+  step?: Span
+  raw: unknown[]
+  run: string
+}
 interface Props {
   lang: Lang
   connections: Connections
@@ -41,10 +53,7 @@ const notes: Record<string, [string, string]> = {
   alias: ['SSH 别名无效，请刷新服务器列表', 'Unknown SSH alias. Refresh server list'],
   probe: ['读取器不可用', 'Reader unavailable'],
   ssh: ['SSH 连接中断', 'SSH connection failed'],
-  auth: [
-    'SSH 认证失败，请检查该主机的密钥或 SSH Agent',
-    'SSH authentication failed. Check the host key setup and SSH agent',
-  ],
+  ...authHints,
   hostKey: ['主机指纹未通过校验，请先核对指纹', 'Host key not trusted. Verify the fingerprint first'],
   python: ['远端需要 Python 3.6 或更高版本', 'Requires remote Python 3.6+'],
   timeout: ['连接或读取超时', 'Connection or read timed out'],
@@ -77,7 +86,7 @@ export default function RemoteTraining({ connections, active, reduced, lang, bac
   const id = useRef<number | undefined>(undefined)
   const busy = !!feed && subscribed(feed)
   const current = connections.hosts.find((h) => h.name === host)
-  const source = { host, samples: current?.rows ?? empty, locate: connections.locate }
+  const source = { host, samples: snapshot?.samples ?? current?.rows ?? empty, locate: connections.locate }
   const view = useMemo(() => viewRun(feed?.records ?? empty, pinned), [feed?.records, pinned])
   const note = (key?: string) => (key ? (notes[key]?.[z ? 0 : 1] ?? key) : '')
   function stop() {
@@ -118,13 +127,29 @@ export default function RemoteTraining({ connections, active, reduced, lang, bac
     setFeed(startFeed(host, n))
     send('traceStart', { host, id: n })
   }
-  function pause(cursor?: number, event?: Span) {
+  function pause(cursor?: number, event?: Span, step?: Span) {
     if (!view.data) return
-    freeze({ data: view.data, cursor: cursor ?? view.cursor, raw: view.raw, event, run: view.run })
+    freeze({
+      samples: source.samples,
+      data: view.data,
+      cursor: cursor ?? view.cursor,
+      raw: view.raw,
+      event,
+      step,
+      run: view.run,
+    })
   }
   const inspect = (e: Span) => pause(e.start, e)
   const data = snapshot?.data ?? view.data
+  const capture = useMemo(
+    () => data && exportHardware(source.samples, host, data.origin, data.origin + data.duration),
+    [source.samples, host, data],
+  )
+  const replay = useMemo(() => view.data && lastFullStep(view.data.events), [view.data])
   const last = view.last
+  const activeSpans = view.data
+    ? view.data.events.filter((e) => e.start <= view.cursor && e.end > view.cursor)
+    : []
   const idle = feed?.received == null ? null : Math.max(0, Math.floor((now - feed.received) / 1000))
   const state = !feed
     ? z
@@ -279,6 +304,27 @@ export default function RemoteTraining({ connections, active, reduced, lang, bac
             <Download size={13} />
             {z ? '导出事件' : 'Export events'}
           </button>
+          {capture && (
+            <button
+              className="vx-btn stream-combined"
+              title={
+                z
+                  ? '导出事件及对应的硬件采样，含设备 UUID。'
+                  : 'Save events and matching hardware samples including device UUIDs.'
+              }
+              onClick={() =>
+                send('save', {
+                  format: 'json',
+                  stream: true,
+                  combined: true,
+                  text: JSON.stringify({ traceEvents: snapshot?.raw ?? view.raw, mikufluxHardware: capture }),
+                })
+              }
+            >
+              <Download size={13} />
+              {z ? '导出联合记录' : 'Export with hardware'}
+            </button>
+          )}
         </div>
       )}
       {snapshot ? (
@@ -290,6 +336,7 @@ export default function RemoteTraining({ connections, active, reduced, lang, bac
           timing={source}
           initialCursor={snapshot.cursor}
           initialSelection={snapshot.event}
+          initialStep={snapshot.step}
           local={false}
         />
       ) : view.data && last ? (
@@ -299,10 +346,23 @@ export default function RemoteTraining({ connections, active, reduced, lang, bac
             <b>{last.name}</b>
             <span>{annotation(last, z)}</span>
             <LossTrend events={view.data.events} cursor={view.cursor} lang={lang} seek={(v) => pause(v)} />
+            {replay && (
+              <button
+                className="vx-btn stream-step"
+                onClick={() => pause(replay.marker.start, undefined, replay.marker)}
+              >
+                <Play size={13} />
+                {z ? '回放第 ' + replay.number + ' 步' : 'Replay step ' + replay.number}
+              </button>
+            )}
             <small>{z ? '事件结束时间 · 本地时区' : 'Event end · local timezone'}</small>
           </div>
           {active && (
-            <TraceScene
+            <CorrelatedScene
+              timing={source}
+              origin={view.data.origin}
+              spans={activeSpans}
+              animate={false}
               latest
               events={view.data.events}
               cursor={view.cursor}
@@ -330,7 +390,7 @@ export default function RemoteTraining({ connections, active, reduced, lang, bac
             source={source}
             lang={lang}
             us={view.data.origin + view.cursor}
-            devices={[last.device]}
+            devices={activeSpans.map((e) => e.device)}
           />
           <h3>{z ? '最近完成 · 点击查看原始事件' : 'Recent completions · Select to inspect'}</h3>
           <div className="stream-list">

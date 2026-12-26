@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight, Blocks, ChevronDown, ChevronLeft, ChevronRight, Network, Split } from 'lucide-react'
+import { deviceLabel } from '../model'
 import type { Lang } from '../types'
 import {
   analyzeFlow,
@@ -33,7 +34,7 @@ const source = (e: Span) => join([e.rank && 'Rank ' + e.rank, e.pid && 'PID ' + 
 const moduleName = (e: Span, z: boolean) => join([e.layer && (z ? '层 ' : 'L') + e.layer, e.module])
 const identity = (e: Span, z: boolean) =>
   join([
-    e.device && (z ? '设备 ' : 'Device ') + e.device,
+    e.device && (z ? '设备 ' : 'Device ') + deviceLabel(e.device),
     e.step && (z ? '步 ' : 'Step ') + e.step,
     e.microbatch && (z ? '微批 ' : 'MB ') + e.microbatch,
   ])
@@ -144,7 +145,10 @@ function Communication({ flow, cursor, z, seek }: PlotProps) {
       <div className="mf-bars">
         {lanes.map((lane) => {
           const first = lane.events[0]
-          const label = join([groupName(first), first.device && (z ? '设备 ' : 'Device ') + first.device])
+          const label = join([
+            groupName(first),
+            first.device && (z ? '设备 ' : 'Device ') + deviceLabel(first.device),
+          ])
           return (
             <button
               type="button"

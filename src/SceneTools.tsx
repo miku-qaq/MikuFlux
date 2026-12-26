@@ -83,7 +83,13 @@ export default function SceneTools({
         {demo ? (
           scenarioPicker
         ) : sample?.gpus.length ? (
-          <Workload sample={sample} lang={lang} inspect={inspect} trace={showTrace} />
+          <Workload
+            sample={sample}
+            lang={lang}
+            inspect={inspect}
+            trace={showTrace}
+            focus={(idx) => select(idx, true)}
+          />
         ) : (
           <span className="source-tag">{sample?.source ?? 'OpenSSH'}</span>
         )}

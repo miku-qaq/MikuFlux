@@ -112,6 +112,7 @@ export function engine(
     if (!w || !h || (width === w && height === h)) return
     width = w
     height = h
+    parent.style.setProperty('--mf-twin-height', h + 'px')
     resolution()
     view.resize(w, h, true)
     refreshLabels = true
@@ -141,7 +142,7 @@ export function engine(
     const blend = jump || !moving ? 1 : 1 - Math.exp(-8 * dt)
     graph.update(time, moving ? dt : 0, blend, hover, p.settings.quality !== 'low' || view.distance < 14)
     if (cameraMoved || refreshLabels) {
-      projectLabels(graph.labels, view.camera(), width, height, p.focused, p.cluster)
+      projectLabels(graph.labels, view.camera(), width, height, p.focused, p.cluster, graph.hasPeers)
       const visibility = T.MathUtils.smoothstep(view.progress, 0.66, 0.94)
       for (const label of graph.labels) label.fade(visibility)
     }
@@ -205,6 +206,12 @@ export function engine(
     wake()
   }
   const leave = () => hoverAt()
+  function preview(id: number | null) {
+    if (stopped || p.cluster || (p.focused && id !== null)) return
+    hover = id === null ? undefined : { type: 'gpu', key: id }
+    force = refreshLabels = true
+    wake()
+  }
   function click(e: MouseEvent) {
     if (view.dragging || (crossing && view.progress < 0.68)) return
     const action = hit(e)
@@ -276,6 +283,7 @@ export function engine(
       jump = true
     if (
       (!p.sample?.demo && old.sample !== p.sample) ||
+      old.phaseMark?.phase !== p.phaseMark?.phase ||
       old.selected !== p.selected ||
       old.focused !== p.focused ||
       changed ||
@@ -310,5 +318,5 @@ export function engine(
     renderer.forceContextLoss()
     canvas.remove()
   }
-  return { sync, dispose }
+  return { sync, dispose, preview }
 }

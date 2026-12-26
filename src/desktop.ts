@@ -21,7 +21,14 @@ export type Event =
   | { type: 'training'; id: number; result: TrainingResult }
   | { type: 'recent'; host: string; ts: number }
   | { type: 'aliases'; aliases: string[] }
-  | { type: 'status'; host: string; status: Host['status']; error?: string; retrying?: boolean }
+  | {
+      type: 'status'
+      host: string
+      status: Host['status']
+      error?: string
+      reason?: string
+      retrying?: boolean
+    }
   | { type: 'sample'; sample: Sample }
   | { type: 'history'; id: number; host: string; lines?: string[]; done?: boolean }
   | { type: 'permission' | 'visible'; value: boolean }

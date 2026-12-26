@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
 import { ArrowUpRight, Layers2, Pause, Play, SkipBack, SkipForward } from 'lucide-react'
 import type { Lang } from '../types'
+import { deviceLabel } from '../model.ts'
 import { useTheme } from '../theme'
 import { Empty } from './shared'
 import { overlap } from './traceParser'
 import type { EventKind, Span } from './traceParser'
-import { trainingSteps } from './traceSteps'
+import { trainingSteps, stepIndex } from './traceSteps'
+import { traceClock, equalStepClock } from './traceClock'
 import LossTrend from './LossTrend'
 import ParallelSchedule from './ParallelSchedule'
 import RouteMap from './RouteMap'
@@ -14,11 +16,13 @@ import ModelFlow from './ModelFlow.tsx'
 import HostSample from './HostSample'
 import type { Timing } from './liveTrace'
 import StepProgress from './StepProgress'
-import TraceScene from '../twin/TraceScene'
+import CorrelatedScene from './CorrelatedScene'
 import './trace-playback.css'
 
 interface PlaybackProps {
   timing?: Timing
+  single: boolean
+  focusStep: (s: Span) => void
   origin: number
   visible: boolean
   reduced: boolean
@@ -142,12 +146,20 @@ export default function TracePlayback({
   visible,
   reduced,
   autoplay,
+  single,
+  focusStep,
   bookmark,
 }: PlaybackProps) {
   const [start, end] = range
   const z = lang === 'zh'
   const [cursor, setCursor] = useState(Math.max(start, bookmark.current ?? selection?.start ?? start))
-  const [seconds, setSeconds] = useState(20)
+  const [seconds, setSeconds] = useState(single ? 5 : 20)
+  const [mode, setMode] = useState<'raw' | 'gaps' | 'steps'>('raw')
+  const steps = useMemo(() => trainingSteps(events), [events])
+  const gaps = useMemo(() => traceClock(events, start, end), [events, start, end])
+  const equal = useMemo(() => equalStepClock(events, steps, start, end), [events, steps, start, end])
+  const hasGap = gaps.total > 0 && gaps.total < (end - start) * 0.999999
+  const clock = mode === 'gaps' && hasGap ? gaps : mode === 'steps' && seconds ? equal : undefined
   const [running, setRunning] = useState<{ from: number; at: number } | null>(() =>
     autoplay && visible ? { from: start, at: performance.now() } : null,
   )
@@ -158,24 +170,27 @@ export default function TracePlayback({
     if (!visible) setRunning(null)
   }, [visible])
   const index = useMemo(() => indexSpans(events), [events])
-  const steps = useMemo(() => trainingSteps(events), [events])
   const active = useMemo(() => index.at(cursor), [index, cursor])
+  const step = steps[stepIndex(steps, cursor)]
+  const marker = step?.marker
   const simultaneous = overlap(active).shared > 0
   const position = ((cursor - start) * 100) / (end - start)
   useEffect(() => {
     if (!running) return
-    const rate = seconds ? (end - start) / (seconds * 1000) : 1000 // µs per wall-clock ms
+    const rate = seconds ? (clock?.total ?? end - start) / (seconds * 1000) : 1000 // µs per wall-clock ms
+    const from = clock ? clock.offset(running.from) : running.from
     let frame: number
     function tick(now: number) {
       if (!running) return
-      const next = running.from + Math.max(0, now - running.at) * rate
+      const elapsed = from + Math.max(0, now - running.at) * rate
+      const next = clock ? clock.time(elapsed) : elapsed
       setCursor(Math.min(end, next))
       if (next < end) frame = requestAnimationFrame(tick)
       else setRunning(null)
     }
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)
-  }, [running, start, end, seconds])
+  }, [running, start, end, seconds, clock])
 
   function seek(value: number) {
     setRunning(null)
@@ -243,6 +258,7 @@ export default function TracePlayback({
           aria-label={z ? '回放速度' : 'Playback speed'}
           onChange={(e) => {
             if (running) setRunning({ from: cursor, at: performance.now() })
+            if (!+e.target.value && mode === 'steps') setMode('raw')
             setSeconds(+e.target.value)
           }}
         >
@@ -252,13 +268,74 @@ export default function TracePlayback({
             </option>
           ))}
         </select>
+        {hasGap && (
+          <button
+            className="vx-btn tp-skip"
+            aria-pressed={mode === 'gaps'}
+            title={
+              z
+                ? '播放时仅跳过所选范围内没有事件覆盖的时间，保留原始时间轴。'
+                : 'Skip uncovered intervals during playback. Original timestamps are preserved.'
+            }
+            onClick={() => {
+              if (running) setRunning({ from: cursor, at: performance.now() })
+              setMode(mode === 'gaps' ? 'raw' : 'gaps')
+            }}
+          >
+            {z ? '跳过空白' : 'Skip gaps'}
+          </button>
+        )}
+        {equal && (
+          <button
+            type="button"
+            className="vx-btn tp-equal"
+            aria-pressed={mode === 'steps'}
+            title={
+              z
+                ? '各步占用相同播放时间，步内按原始耗时比例推进，略过步间空白。'
+                : 'Give each step equal screen time, retain phase proportions and skip gaps between steps.'
+            }
+            onClick={() => {
+              if (running) setRunning({ from: cursor, at: performance.now() })
+              if (!seconds) setSeconds(20)
+              setMode(mode === 'steps' ? 'raw' : 'steps')
+            }}
+          >
+            {z ? '按步均分' : 'Equal steps'}
+          </button>
+        )}
+        {marker &&
+          marker.start >= start &&
+          marker.end <= end &&
+          (marker.start > start || marker.end < end) && (
+            <button type="button" className="vx-btn tp-single" onClick={() => focusStep(marker)}>
+              <Play size={13} />
+              {z ? '回放单步' : 'Replay step'} {step.number}
+            </button>
+          )}
         <LossTrend events={events} lang={lang} cursor={cursor} seek={seek} />
         <span>
-          {z ? '拖动时间线定位 · 方向键逐事件跳转' : 'Drag to seek · Arrow keys step through events'}
+          {mode === 'steps'
+            ? z
+              ? '步内按原始耗时比例播放'
+              : 'Original proportions within each step'
+            : z
+              ? '拖动时间线定位 · 方向键逐事件跳转'
+              : 'Drag to seek · Arrow keys step through events'}
         </span>
       </div>
       {visible && (
-        <TraceScene events={events} cursor={cursor} lang={lang} inspect={inspect} reduced={reduced} />
+        <CorrelatedScene
+          timing={timing}
+          origin={origin}
+          spans={active}
+          animate={!!running}
+          events={events}
+          cursor={cursor}
+          lang={lang}
+          inspect={inspect}
+          reduced={reduced}
+        />
       )}
       <StepProgress steps={steps} cursor={cursor} lang={lang} format={formatTime} seek={seek} />
       <ParallelSchedule {...{ events, range, cursor, lang, seek, inspect }} />
@@ -360,7 +437,7 @@ export default function TracePlayback({
                       {[
                         event.category,
                         event.rank && 'Rank ' + event.rank,
-                        event.device && 'Device ' + event.device,
+                        event.device && 'Device ' + deviceLabel(event.device),
                         event.stream && 'Stream ' + event.stream,
                         event.pid && 'PID ' + event.pid,
                       ]

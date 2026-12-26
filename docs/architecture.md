@@ -33,7 +33,7 @@
 
 ## 采集和持久化
 
-- [Collector.swift](../native/Collector.swift) 管理连接、白名单、超时和错误分类。[probe.py](../native/probe.py) 包含 DeviceProvider、NvidiaProvider、AscendProvider 和低频 SystemProvider。扩展新设备时先保存去标识化样例，写解析测试，给实际有数据的指标赋值，再更新 Swift 字段校验与 [types.ts](../src/types.ts)。能力由有效字段、设备类型、来源和探针说明体现，未提供动态能力注册 API。
+- [Collector.swift](../native/Collector.swift) 管理连接、白名单、超时和错误分类。硬件采集与事件订阅共用 `SSHFailure`，首次收到有效响应后清空启动警告。认证失败时只传递固定消息和分类码，[connectionHelp.ts](../src/connectionHelp.ts) 提供中英文提示。[probe.py](../native/probe.py) 包含 DeviceProvider、NvidiaProvider、AscendProvider 和低频 SystemProvider。扩展新设备时先保存去标识化样例，写解析测试，给实际有数据的指标赋值，再更新 Swift 字段校验与 [types.ts](../src/types.ts)。能力由有效字段、设备类型、来源和探针说明体现，未提供动态能力注册 API。
 - [Store.swift](../native/Store.swift) 按主机和本地时间建复合主键，主机切换后不混合旧请求。读历史时以约 768 KiB 为批次返回，前端合并去重。保留上限以 SQLite 活跃数据页计算，每隔约 15 秒在写入时或设置变化时清理。WAL 和待回收的空闲页会让磁盘占用暂时超过上限。数据库不加密，依赖本机账户和文件权限。
 - [useSources.ts](../src/useSources.ts) 维护模拟与真实两份状态。模拟数据按时钟与场景生成，只有真实连接的有效样本进入 [alerts.ts](../src/alerts.ts)。告警记录限本次会话最近 300 条。改变采样间隔会重建相应连接，采样可能产生空档。连续性检查会排除时间倒退、采样间隔过长和设备标识变更。单卡消失只清除该卡的持续计时，设备清单有变动时不推断进程离开。
 - 历史视窗内存随设备、进程数和时长增长。大范围查看时优先减小窗口。图表绘制前按时间桶保留极值，导出仍取原始样本。当前详细时间线选择最近 1 分钟至 24 小时，即使保留期更长，尚未提供任意日期查询。
@@ -41,9 +41,9 @@
 ## 界面和渲染
 
 - [main.tsx](../src/main.tsx) 负责界面路由、当前主机、选择、回放和窗口状态。[Sidebar.tsx](../src/Sidebar.tsx)、[SceneTools.tsx](../src/SceneTools.tsx)、[Panels.tsx](../src/Panels.tsx) 分担导航、相机控件、总览、告警和设置。
-- [model.ts](../src/model.ts) 维护按时间排序的样本、定位与单位换算。历史时刻取不晚于指针且在有效期内的最后一帧，超过 1.5 个采样间隔按缺失处理。暂停时左栏和菜单栏仍体现实时主机状态。主场景、检查器和主图使用同一个回放样本。
-- [Timeline.tsx](../src/Timeline.tsx) 和 [waveform.ts](../src/waveform.ts) 处理指针、播放速度、导出和折线。不同设备或不同计数器不跨边界连线。[Inspector.tsx](../src/Inspector.tsx) 根据集群、主机、设备、链路呈现数据。
-- [twin/](../src/twin/) 内的 engine 管理 WebGL 生命周期，model 组织设备、链路与拾取。修改着色器时检查低亮、缺测、满载、聚焦和后台恢复，运行资源回归测试。不要根据相邻卡利用率生成通信。
+- [model.ts](../src/model.ts) 维护按时间排序的样本、定位与单位换算。历史时刻取不晚于指针且在有效期内的最后一帧，超过 1.5 个采样间隔按缺失处理。暂停时左栏和菜单栏仍体现实时主机状态。主场景、检查器和主图使用同一个回放样本。`torchDevice` 用实测进程表里的 PyTorch 线程标记和设备映射决定初始选卡及负载摘要的聚焦入口。只有映射到唯一在场设备时才推荐该卡。
+- [Timeline.tsx](../src/Timeline.tsx) 和 [waveform.ts](../src/waveform.ts) 处理指针、播放速度、导出和折线。不同设备或不同计数器不跨边界连线。[Inspector.tsx](../src/Inspector.tsx) 根据集群、主机、设备、链路呈现数据。[pulse.ts](../src/views/pulse.ts) 以该帧为终点读取 60 秒同卡采样，[LoadPulse.tsx](../src/views/LoadPulse.tsx) 通过 `onSeek` 把采样或峰值的原始毫秒时间戳送回主时间线。
+- [twin/](../src/twin/) 内的 engine 管理 WebGL 生命周期，model 组织设备、链路与拾取。[peers.ts](../src/twin/peers.ts) 读取实测样本中选中卡的有效设备对，[PeerTopology.tsx](../src/twin/PeerTopology.tsx) 按 PHB 等逻辑关系分组。只有 NVLink 端点及其方向速率已知时才能绘制对应方向的跨卡活动。修改着色器时检查低亮、缺测、满载、聚焦和后台恢复，运行资源回归测试。
 - [views/](../src/views/) 包含按需加载的监控、进程和离线追踪。离线事件不进入 SSH 状态和采样数据库。添加 Trace 格式时将原始事件转换为已有 Span 结构，保留时间基准、设备、rank、stream 和原始名称，详见[分析说明](analysis.md)。
 
 ## 本机训练与多文件分析
@@ -52,11 +52,17 @@
 
 [TraceWorkspace.tsx](../src/views/TraceWorkspace.tsx) 管理文件批次及当前视图，通过 [traceWorker.ts](../src/views/traceWorker.ts) 解析数据。每份文件独立保存有效事件与时间原点。训练、导入共享 [traceParser.ts](../src/views/traceParser.ts) 和 [traceGroups.ts](../src/twin/traceGroups.ts)。离开页面会释放 WebGL 上下文，当前记录保留在内存中，直到移除或替换。
 
+[traceParser.ts](../src/views/traceParser.ts) 按扩展名读取 JSON、JSONL 和 Perfetto，支持外层 gzip。JSONL 只接收逐行 X 事件。可选的[单卡训练示例](cuda-example.md)向标准输出写这种事件，独立于应用和远程订阅。[traceClock.ts](../src/views/traceClock.ts) 把当前筛选后的区间裁剪到选区后求并集。「跳过空白」只修改播放经过时间与原始时间指针的换算，保留原始事件统计和硬件匹配时间。
+
 ## 远程训练和硬件定位
 
 [TraceStream.swift](../native/TraceStream.swift) 为用户选择的别名单独开一个只读会话。固定的 [Python 读取器](../native/trace_stream.py) 轮询 JSONL，按节点和字段过滤。原生层再校验长度、速率、时间和字段，通过 `traceStream` 发送给 [RemoteTraining.tsx](../src/views/RemoteTraining.tsx)。订阅没有写入 SQLite 的路径。可选的训练端 [Recorder](../scripts/mikuflux_events.py) 由用户在自己的训练环境中调用。应用的保存按钮只复制随包提供的文件。
 
-[liveTrace.ts](../src/views/liveTrace.ts) 根据主机和请求编号过滤过期消息，按写入顺序保留 4,096 条，从中选择一次运行再按事件时间分析。冻结时保留独立快照。事件回放和实时跟随共用模型标注、路由、并行调度与损失组件。点击事件查看实际记录，点击主机采样定位到硬件历史。硬件匹配使用该主机的原始远端毫秒时间，排除模拟、时钟倒退、重复、未来及超过一个采样周期的记录。仅完整且唯一匹配的 NVIDIA GPU UUID 允许聚焦单卡。详见[录制说明](recording.md)。
+[liveTrace.ts](../src/views/liveTrace.ts) 根据主机和请求编号过滤过期消息，按写入顺序保留 4,096 条，从中选择一次运行再按事件时间分析。冻结时保存当前运行的事件和当时已载入的硬件样本。事件回放和实时跟随共用模型标注、路由、并行调度与损失组件。点击事件查看实际记录，点击主机采样定位到硬件历史。硬件匹配使用该主机的原始远端毫秒时间，排除模拟、时钟倒退、重复、未来及超过一个采样周期的记录。从事件自动定位单卡需要完整且唯一匹配的 NVIDIA GPU UUID。详见[录制说明](recording.md)。
+
+[CorrelatedScene.tsx](../src/views/CorrelatedScene.tsx) 同时用于订阅跟随、冻结分析和离线联合回放。「硬件孪生」按时间查询设备帧，使用已有的 Twin 渲染整机。右侧只按事件起止时间显示当前区间。手动选卡可以覆盖事件匹配，点「跟随事件」恢复。「算子分组」使用独立的 TraceScene。
+
+[traceHardware.ts](../src/views/traceHardware.ts) 从当前任务起止时间内的同机样本及起点之前仍有效的最近一帧构造硬件附件。导出只保留允许的设备、拓扑与计时字段，保留完整 UUID。时间异常或数据超限时不提供联合导出，普通事件导出仍可用。读回时严格校验版本、键名、时间顺序和容量。离线样本仅在文件会话内使用，统一标为 `recording`，不提供 SSH 定位回调，也不写入采样库。详见[联合记录格式](trace-hardware.md)。
 
 [perfetto.ts](../src/views/perfetto.ts) 由离线导入的 Worker 调用，先按文件大小和解压预算进行限制，再筛选可配对的 TrackEvent。每个文件独立分析。支持的轨道、驻留字符串和时钟见[二进制导入说明](perfetto.md)。
 

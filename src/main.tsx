@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   ChevronRight,
@@ -19,7 +19,8 @@ import {
 } from 'lucide-react'
 import { native, send } from './desktop'
 import { servers, type Scenario } from './demo'
-import { avg, fmt, lookup, online, stamp, summary } from './model'
+import { avg, fmt, lookup, online, stamp, summary, torchDevice } from './model'
+import { connectionHelp } from './connectionHelp'
 import { useSources } from './useSources'
 import { canConnect, connectionLabel, Guard, Icon, Select, statusText } from './ui'
 import { Alerts, loadSettings, Overview, Preferences, type Settings } from './Panels'
@@ -50,6 +51,7 @@ function App() {
   const [name, setName] = useState(native ? '' : servers[0])
   const [archiveEnd, setArchiveEnd] = useState<number>()
   const opening = useRef(native)
+  const autoSelect = useRef<string | null>(null)
   const replayLatest = useRef(false)
   const [selected, setSelected] = useState<number | null>(0)
   const [focused, setFocused] = useState(false)
@@ -99,6 +101,7 @@ function App() {
       opening.current = false
       replayLatest.current = !cfg.reduced && cfg.animate
       setArchiveEnd(ts)
+      autoSelect.current = host
       setName(host)
       setAt(ts)
       setPage('twin')
@@ -111,6 +114,11 @@ function App() {
   const host = hosts.find((h) => h.name === name)
   const rows = host?.rows ?? empty
   const sample = at === null ? host?.sample : lookup(rows, at)
+  useLayoutEffect(() => {
+    if (!sample?.gpus.length || sample.host !== autoSelect.current || demo) return
+    autoSelect.current = null
+    setSelected(torchDevice(sample)?.index ?? sample.gpus[0].index)
+  }, [sample, demo])
   const currentLink = link && sample?.links.find((l) => l.from === link.from && l.to === link.to)
   const active = hosts.filter(online)
   const devices = active.flatMap((h) => h.sample!.gpus)
@@ -129,6 +137,7 @@ function App() {
     opening.current = false
     replayLatest.current = false
     if (host === name) {
+      if (on && !focused) autoSelect.current = host
       setArchiveEnd(undefined)
       seek(null)
     }
@@ -153,6 +162,7 @@ function App() {
     }
   }
   function select(id: number | null, focus = false) {
+    autoSelect.current = null
     setSelected(id)
     setLink(undefined)
     setFocused(focus && id != null)
@@ -168,7 +178,9 @@ function App() {
     }
     setArchiveEnd(undefined)
     setName(n)
-    select(n ? (hosts.find((h) => h.name === n)?.sample?.gpus[0]?.index ?? 0) : null)
+    const frame = hosts.find((h) => h.name === n)?.sample
+    select(n ? (torchDevice(frame)?.index ?? frame?.gpus[0]?.index ?? 0) : null)
+    if (!demo && n && !frame) autoSelect.current = n
     seek(null)
     angle('reset')
     if (go) setPage('twin')
@@ -387,7 +399,7 @@ function App() {
             : 'Select an SSH alias'}
       </b>
       <p>
-        {host?.error ||
+        {connectionHelp(host, lang) ||
           sample?.note ||
           (unavailable
             ? z
@@ -531,14 +543,23 @@ function App() {
                   {!trace && stamp(sample?.ts ?? (cluster ? active[0]?.sample?.ts : undefined))}
                 </time>
                 <div className="separator" />
-                <Select
-                  value={interval}
-                  label={z ? '采样间隔' : 'Sampling interval'}
-                  items={[1, 2, 5, 10].map((n) => [n, n + ' s'])}
-                  onChange={(n) => change({ interval: +n })}
-                >
-                  <Timer size={15} />
-                </Select>
+                {!live && sample && !hasLive && !active.length && !demo ? (
+                  <span
+                    className="recorded-interval"
+                    title={z ? '此历史样本的设定采样间隔' : 'Configured interval for this historical sample'}
+                  >
+                    <Timer size={15} /> {sample.interval} s
+                  </span>
+                ) : (
+                  <Select
+                    value={interval}
+                    label={z ? '采样间隔' : 'Sampling interval'}
+                    items={[1, 2, 5, 10].map((n) => [n, n + ' s'])}
+                    onChange={(n) => change({ interval: +n })}
+                  >
+                    <Timer size={15} />
+                  </Select>
+                )}
                 <Icon
                   icon={live || playing ? Pause : Play}
                   label={
@@ -729,6 +750,7 @@ function App() {
             </div>
             {isTwin && right && (
               <Inspector
+                onSeek={seek}
                 {...{
                   s: sample,
                   hosts,

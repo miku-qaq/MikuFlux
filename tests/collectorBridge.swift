@@ -50,10 +50,11 @@ private final class Log {
         Host = local-one  local-two     # ignored
           HostName never-contact.invalid
         host * !prod ??? -option quoted* "word space" "lab-3"
-        Host local-one LOCAL-ONE badkey flaky
+        Host local-one LOCAL-ONE badkey flaky denied keychain empty-agent refused-sign too-many identity warned
         """.write(to: config, atomically: true, encoding: .utf8)
         try "HOST=from-include\nInclude config\n".write(to: directory.appendingPathComponent("a.conf"), atomically: true, encoding: .utf8)
-        precondition(SSHConfig.aliases(config: config) == ["from-include","local-one","local-two","lab-3","badkey","flaky"])
+        precondition(SSHConfig.aliases(config: config) == ["from-include","local-one","local-two","lab-3","badkey","flaky",
+                                                           "denied","keychain","empty-agent","refused-sign","too-many","identity","warned"])
         let symlink = root.appendingPathComponent("config-link")
         try fm.createSymbolicLink(at: symlink, withDestinationURL: config)
         precondition(SSHConfig.aliases(config: symlink) == SSHConfig.aliases(config: config))
@@ -65,11 +66,56 @@ private final class Log {
         precondition(options.contains("-oUseKeychain=yes"))
         precondition(options.contains("-oStrictHostKeyChecking=yes") && options.contains("-oBatchMode=yes"))
         precondition(options.contains("-oForwardAgent=no") && options.contains("-oClearAllForwardings=yes"))
+        precondition(options.contains("-T") && options.contains("-oUpdateHostKeys=no"))
+        precondition(options.contains("-oPermitLocalCommand=no") && options.contains("-oControlPath=none"))
+        precondition(!options.contains(where: { $0.hasPrefix("-v") || $0.hasPrefix("-oLogLevel") }))
         precondition(options.last?.contains("local-one") == false && options[options.count - 2] == "local-one")
         precondition(!Collector.failure("Permission denied (publickey).").1)
         precondition(!Collector.failure("bash: python3: command not found").1)
         precondition(Collector.failure("ssh: connect to host xyz: Connection timed out").1)
         print("✓ SSH command boundaries and error classification")
+
+        let rejected = "hidden-user@hidden-host: Permission denied (publickey)."
+        let evidence: [(String, SSHFailure)] = [
+            ("Permission denied", .auth),
+            (rejected, .auth),
+            ("No more authentication methods to try.", .auth),
+            ("User interaction is not allowed.\n" + rejected, .authKeychain),
+            ("SecKeychain: errSecInteractionNotAllowed", .authKeychain),
+            ("The keychain is locked.\n" + rejected, .authKeychain),
+            ("get_agent_identities: agent contains no identities\n" + rejected, .authAgentEmpty),
+            ("The agent has no identities.", .authAgentEmpty),
+            ("agent returned 0 keys", .authAgentEmpty),
+            ("Error connecting to agent: Connection refused\n" + rejected, .authAgent),
+            ("sign_and_send_pubkey: signing failed for hidden-key from agent: agent refused operation", .authAgent),
+            ("Too many authentication failures", .authLimit),
+            ("Load key \"/hidden/path\": incorrect passphrase supplied to decrypt private key", .authIdentity),
+            ("WARNING: UNPROTECTED PRIVATE KEY FILE!", .authIdentity),
+            ("Warning: Identity file /hidden/path not accessible: Permission denied.", .authIdentity),
+            ("No such identity: /hidden/path: No such file or directory", .authIdentity),
+            ("Host key verification failed.\n" + rejected, .hostKey),
+            ("bash: python3: Permission denied", .python),
+            ("Bad owner or permissions on /hidden/config", .config),
+        ]
+        for (raw, expected) in evidence {
+            let issue = SSHFailure.classify(raw)
+            let (message, retry) = Collector.failure(raw)
+            precondition(issue == expected && !retry)
+            precondition(!message.contains("hidden") && !message.contains("/") && !message.contains("@"))
+            if let reason = issue.authReason { precondition(reason == issue.streamReason) }
+        }
+        let advice = Collector.failure(rejected).0
+        precondition(advice.contains("If using Keychain") && advice.contains("If using an SSH agent"))
+        precondition(!advice.contains("is locked") && !advice.contains("no identities"))
+        precondition(SSHFailure.classify("No such identity: /hidden\nConnection refused") == .refused)
+        precondition(SSHFailure.classify("No such identity: /hidden", afterLogin: true) == .ssh)
+        var diagnostics = Data()
+        SSHFailure.capture([UInt8](repeating: 120, count: 65_536)[...], in: &diagnostics)
+        SSHFailure.capture(Array("\nThe agent has no identities.\n".utf8)[...], in: &diagnostics)
+        SSHFailure.capture(Array(rejected.utf8)[...], in: &diagnostics)
+        precondition(diagnostics.count == 16_384)
+        precondition(SSHFailure.classify(String(decoding: diagnostics, as: UTF8.self)) == .authAgentEmpty)
+        print("✓ Shared SSH diagnostics use explicit evidence, bounded stderr and fixed messages")
 
         let raw = #"MF1 {"host":"bad","demo":true,"ts":120,"source":"sample","gpus":[{"index":2,"name":"Demo","vendor":"NVIDIA","util":0,"temp":true}],"processes":[{"gpu":3,"pid":22,"name":"a"}],"links":[{"from":0,"to":2,"kind":"NV4"}],"system":{"ts":100,"load":2.1}}"#
         let sample = ProbeWire.sample(Data(raw.utf8), host: "real", interval: 5, now: 1000)!
@@ -143,6 +189,16 @@ private final class Log {
             case "$arg" in
                 badkey) echo 'Host key verification failed. hidden-value' >&2; exit 255 ;;
                 flaky) echo 'Connection refused.' >&2; exit 255 ;;
+                denied) echo 'hidden-user@hidden-host: Permission denied (publickey).' >&2; exit 255 ;;
+                keychain) echo 'User interaction is not allowed. hidden-value' >&2; exit 255 ;;
+                empty-agent) echo 'The agent has no identities. hidden-value' >&2; exit 255 ;;
+                refused-sign) echo 'Agent refused operation for hidden-key' >&2; exit 255 ;;
+                too-many) echo 'Too many authentication failures. hidden-value' >&2; exit 255 ;;
+                identity) echo 'Load key "/hidden/path": invalid format' >&2; exit 255 ;;
+                warned)
+                    echo 'No such identity: /hidden/path' >&2
+                    echo 'MF1 {"ts":1000,"source":"test","gpus":[]}'
+                    exit 255 ;;
             esac
         done
         echo 'ignored banner'
@@ -177,6 +233,18 @@ private final class Log {
         collector.connect("badkey", interval: 1)
         let error = log.status("badkey", "error")
         precondition(error.contains("fingerprint") && !error.contains("hidden-value") && !error.contains("Retrying"))
+        for (host, reason) in [("denied","auth"), ("keychain","authKeychain"), ("empty-agent","authAgentEmpty"),
+                               ("refused-sign","authAgent"), ("too-many","authLimit"), ("identity","authIdentity")] {
+            collector.connect(host, interval: 1)
+            let event = log.take { $0["host"] as? String == host && $0["status"] as? String == "error" }
+            precondition(event["reason"] as? String == reason && event["retrying"] as? Bool == false)
+            precondition(event.count == 6 && !String(describing: event).contains("hidden"))
+        }
+        collector.connect("warned", interval: 1)
+        log.status("warned", "online")
+        precondition(log.status("warned", "error").contains("Retrying in 1s."))
+        collector.disconnect("warned")
+        print("✓ Auth causes survive the local bridge without raw logs, successful login clears key warnings")
         collector.connect("flaky", interval: 1)
         precondition(log.status("flaky", "error").contains("Retrying in 1s."))
         precondition(log.status("flaky", "error").contains("Retrying in 2s."))

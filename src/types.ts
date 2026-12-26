@@ -78,6 +78,7 @@ export interface Host {
   status: 'offline' | 'connecting' | 'online' | 'error' | 'stale'
   sample?: Sample
   error?: string
+  reason?: string
   retrying?: boolean
 }
 export type Quality = 'low' | 'balanced' | 'high'
@@ -89,7 +90,13 @@ export interface RenderSettings {
   reduced: boolean
 }
 export type CameraAction = 'isometric' | 'top' | 'front' | 'focus' | 'reset' | 'in' | 'out'
+export interface PhaseMark {
+  index: number
+  phase: 'Forward' | 'Backward' | 'Optimizer Step'
+  progress: number
+}
 export interface TwinProps {
+  phaseMark?: PhaseMark
   theme: 'light' | 'dark'
   lang: Lang
   sample?: Sample

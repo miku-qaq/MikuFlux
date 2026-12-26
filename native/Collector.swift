@@ -72,6 +72,95 @@ enum SSHConfig {
     }
 }
 
+/// Only the fixed messages and codes below may leave the SSH transport.
+/// An empty agent, locked Keychain or rejected key cannot be inferred from a
+/// bare "Permission denied", even if publickey was the only method offered.
+enum SSHFailure: String {
+    case hostKey, auth, authKeychain, authAgentEmpty, authAgent, authLimit, authIdentity
+    case python, config, hostname, refused, timeout, ssh
+
+    static func capture(_ bytes: ArraySlice<UInt8>, in buffer: inout Data) {
+        // OpenSSH normally puts the final denial after any banner or warnings.
+        let tail = bytes.suffix(16_384)
+        buffer.removeFirst(max(0, buffer.count + tail.count - 16_384))
+        buffer.append(contentsOf: tail)
+    }
+
+    static func classify(_ text: String, afterLogin: Bool = false) -> Self {
+        let s = text.lowercased()
+        // A valid probe response proves this session authenticated. An earlier
+        // warning about an unused key must not suppress network reconnection.
+        if afterLogin { return s.contains("timed out") ? .timeout : .ssh }
+        if s.contains("host key verification failed") || s.contains("host identification has changed")
+            || s.contains("strict checking") { return .hostKey }
+        if s.contains("bad configuration") || s.contains("bad owner") || s.contains("unsupported option")
+            || s.contains("bad permissions on") { return .config }
+        if s.contains("python3:") || s.contains("python3 not found") || s.contains("syntaxerror")
+            || s.contains("mf_requires_python") { return .python }
+        if s.contains("could not resolve hostname") { return .hostname }
+        if s.contains("connection refused") && !s.contains("error connecting to agent") { return .refused }
+        if s.contains("timed out") { return .timeout }
+        if s.contains("too many authentication failures") { return .authLimit }
+        if s.contains("keychain is locked") || s.contains("keychain was locked")
+            || s.contains("keychain locked") || s.contains("keychain: locked")
+            || s.contains("user interaction is not allowed") || s.contains("errsecinteractionnotallowed")
+            || s.contains("could not access the keychain") { return .authKeychain }
+        if s.contains("agent refused operation") || s.contains("agent admitted failure to sign")
+            || s.contains("communication with agent failed") || s.contains("error connecting to agent")
+            || s.contains("could not open a connection to your authentication agent")
+            || s.contains("ssh_get_authentication_socket:") { return .authAgent }
+        if s.contains("unprotected private key file") || s.contains("no such identity:")
+            || s.contains("incorrect passphrase supplied to decrypt private key")
+            || s.split(whereSeparator: \.isNewline).contains(where: {
+                ($0.contains("identity file ") && $0.contains(" not accessible")) ||
+                ($0.contains("load key ") && $0.contains(": "))
+            }) { return .authIdentity }
+        if s.contains("agent contains no identities") || s.contains("agent has no identities")
+            || s.contains("agent returned no identities") || s.contains("agent returned 0 keys")
+            || s.contains("agent returned 0 identities") { return .authAgentEmpty }
+        if s.contains("permission denied") || s.contains("authentication failed")
+            || s.contains("no more authentication methods to try") { return .auth }
+        if s.contains("bad permissions") { return .config }
+        return .ssh
+    }
+
+    var authReason: String? { rawValue.hasPrefix("auth") ? rawValue : nil }
+
+    var streamReason: String {
+        switch self {
+        case .hostname, .refused, .config: return "ssh"
+        default: return rawValue
+        }
+    }
+
+    var details: (String, Bool) {
+        switch self {
+        case .hostKey:
+            return ("Untrusted or changed SSH host key. Verify the fingerprint with the administrator and connect manually in Terminal first.", false)
+        case .auth:
+            return ("SSH access denied. Check the account and login key. If using Keychain, unlock your Mac and login keychain. If using an SSH agent, check that it has the intended key.", false)
+        case .authKeychain:
+            return ("SSH reported a Keychain or interaction error. Unlock your Mac and login keychain, then retry.", false)
+        case .authAgentEmpty:
+            return ("The SSH agent reported no identities. If using the agent, load the intended key. Otherwise check the configured login key and Keychain.", false)
+        case .authAgent:
+            return ("SSH reported an agent or signing error. Check that the agent is available and can sign with the intended key.", false)
+        case .authLimit:
+            return ("SSH authentication attempts exceeded the server limit. Check which identities this alias offers and whether IdentitiesOnly is appropriate.", false)
+        case .authIdentity:
+            return ("SSH could not use a configured login key. Check IdentityFile, file permissions and how the key is unlocked.", false)
+        case .python:
+            return ("Check that Python 3.6+ can run in the non-interactive SSH environment.", false)
+        case .config:
+            return ("Check SSH configuration options and file permissions in Terminal.", false)
+        case .hostname: return ("SSH hostname could not be resolved.", true)
+        case .refused: return ("SSH connection refused.", true)
+        case .timeout: return ("SSH connection timed out.", true)
+        case .ssh: return ("SSH or remote collector stopped.", true)
+        }
+    }
+}
+
 /// Treat even trusted hosts' output as untrusted data. Never pass through a
 /// host, demo flag, arbitrary extra fields or an unbounded line from stdout.
 enum ProbeWire {
@@ -284,9 +373,11 @@ final class Collector {
         if DispatchQueue.getSpecific(key: queueKey) == true { stop() } else { queue.sync(execute: stop) }
     }
 
-    private func status(_ host: String, _ state: String, _ error: String? = nil, retrying: Bool = false) {
+    private func status(_ host: String, _ state: String, _ error: String? = nil, retrying: Bool = false,
+                        reason: String? = nil) {
         var event: Object = ["type":"status", "host":host, "status":state]
         event["error"] = error
+        event["reason"] = reason
         event["retrying"] = retrying
         emit(event)
     }
@@ -297,12 +388,12 @@ final class Collector {
         }
     }
 
-    private func fail(_ session: Session, _ message: String, retry: Bool) {
+    private func fail(_ session: Session, _ message: String, retry: Bool, reason: String? = nil) {
         session.close()
         let host = session.host
         guard retry else {
             sessions.removeValue(forKey: host)
-            status(host, "error", message)
+            status(host, "error", message, reason: reason)
             return
         }
         let seconds = min(60, 1 << min(session.attempt, 6))
@@ -315,23 +406,7 @@ final class Collector {
     }
 
     static func failure(_ text: String) -> (String, Bool) {
-        let s = text.lowercased()
-        if s.contains("host key verification failed") || s.contains("host identification has changed") || s.contains("strict checking") {
-            return ("Untrusted or changed SSH host key. Verify the fingerprint with the administrator and connect manually in Terminal first.", false)
-        }
-        if s.contains("permission denied") || s.contains("authentication failed") || s.contains("too many authentication failures") {
-            return ("SSH authentication failed. Check the account and keys in your SSH agent.", false)
-        }
-        if s.contains("python3:") || s.contains("python3 not found") || s.contains("syntaxerror") || s.contains("mf_requires_python") {
-            return ("Remote Python 3.6+ is required in the non-interactive SSH PATH.", false)
-        }
-        if s.contains("bad configuration") || s.contains("bad owner") || s.contains("bad permissions") || s.contains("unsupported option") {
-            return ("Check ~/.ssh/config options and file permissions in Terminal.", false)
-        }
-        if s.contains("could not resolve hostname") { return ("SSH hostname could not be resolved.", true) }
-        if s.contains("connection refused") { return ("SSH connection refused.", true) }
-        if s.contains("timed out") { return ("SSH connection timed out.", true) }
-        return ("SSH or remote collector stopped.", true)
+        SSHFailure.classify(text).details
     }
 
     static func arguments(_ host: String, _ interval: Int, _ bytes: Int) -> [String] {
@@ -415,13 +490,15 @@ final class Collector {
                 session.readers[slot].cancel()
                 session.ends += 1
                 if session.ends == 2 {
-                    let failure = Collector.failure(String(decoding: session.stderr, as: UTF8.self))
-                    self.fail(session, failure.0, retry: failure.1)
+                    let issue = SSHFailure.classify(String(decoding: session.stderr, as: UTF8.self),
+                                                    afterLogin: session.validFrames > 0)
+                    let (message, retry) = issue.details
+                    self.fail(session, message, retry: retry, reason: issue.authReason)
                 }
                 return
             }
             if isError {
-                session.stderr.append(contentsOf: chunk.prefix(min(count, 16_384 - session.stderr.count)))
+                SSHFailure.capture(chunk.prefix(count), in: &session.stderr)
             } else {
                 session.stdout.append(contentsOf: chunk.prefix(count))
                 self.drain(session)
@@ -441,7 +518,11 @@ final class Collector {
                 session.deadline = .now() + .seconds(max(8, session.interval * 2 + 4))
                 session.validFrames += 1
                 if session.validFrames >= 3 { session.attempt = 0 }
-                if !session.online { session.online = true; status(session.host, "online") }
+                if !session.online {
+                    session.stderr.removeAll()
+                    session.online = true
+                    status(session.host, "online")
+                }
                 emit(["type": "sample", "sample": frame])
             }
         }

@@ -47,19 +47,16 @@ export default function LossTrend({
   return (
     <div className="loss-trend">
       {series.map(({ key, rows, points }) => {
-        const i = Math.max(
-          0,
-          rows.findLastIndex((e) => cursor >= e.start),
-        )
+        const i = rows.findLastIndex((e) => cursor >= e.start)
         const r = rows[i]
         const description = (e: Span) =>
           [e.run, 'Rank ' + e.rank, e.step && 'Step ' + e.step, 'Loss ' + e.loss!.toPrecision(6)]
             .filter(Boolean)
             .join(' · ')
         return (
-          <div key={key} title={description(r)}>
-            <span>R{r.rank} · Loss</span>
-            <b>{r.loss!.toFixed(4)}</b>
+          <div key={key} title={r?description(r):undefined}>
+            <span>R{rows[0].rank} · Loss</span>
+            <b>{r?r.loss!.toFixed(4):'—'}</b>
             <svg width="76" height="24" viewBox="0 0 76 24">
               <polyline
                 fill="none"

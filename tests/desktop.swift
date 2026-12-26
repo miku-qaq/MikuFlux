@@ -265,6 +265,57 @@ func verify(_ window: NSWindow, _ web: WKWebView) {
       log += "\(ready ? "PASS" : "FAIL") · measured \(kind) schedule in WKWebView\n"
       await snap(kind.lowercased())
     }
+    // A fabricated physical ID and two disjoint step markers in one offline
+    // file. Neither importing nor inspecting a step may start monitoring.
+    await run(
+      """
+      (() => {
+        const input = document.querySelector('.vx-trace input[type=file]')
+        const dt = new DataTransfer()
+        const uuid = 'GPU-' + '01234567-89ab-cdef-0123-456789abcdef'
+        const remoteTs = 1790000000000
+        const gpus = [{index:2,vendor:'NVIDIA',name:'Fixture',uuid,util:39,
+          memUsed:100,memTotal:200,memUtil:null,temp:null,power:null,powerLimit:null,
+          clock:null,memClock:null,rx:null,tx:null,nvRx:null,nvTx:null,ecc:null}]
+        const mikufluxHardware = {version:1,samples:[{remoteTs,interval:1,gpus,links:[]}]}
+        const traceEvents = [1,2].flatMap(step =>
+          [['Training Step '+step,0,10000],['Forward',100,3000],['Backward',3200,4000],
+           ['Optimizer Step',7500,2000]].map(([name,offset,dur]) => ({
+              name,ph:'X',pid:1,tid:2,ts:remoteTs*1000+(step-1)*200000+offset,dur,
+              args:{device:uuid,rank:0,step}
+           })))
+        dt.items.add(new File([JSON.stringify({traceEvents,mikufluxHardware})],
+          'fixture.trace.json',{type:'application/json'}))
+        input.files = dt.files
+        input.dispatchEvent(new Event('change', {bubbles:true}))
+      })()
+      """)
+    var joint = false
+    for _ in 0..<40 {
+      let ready = try? await web.evaluateJavaScript(
+        """
+        !!document.querySelector('.cs-board canvas') && !!document.querySelector('.tp-single')
+        && document.querySelector('.cs-match')?.textContent.includes('GPU 2')
+        && document.querySelector('.cs-match strong')?.textContent === '39%'
+        && !!document.querySelector('.tp-skip') && !window.qaErrors.length
+        """)
+      if ready as? Bool == true {
+        await run("document.querySelector('.tp-single').click()")
+        await wait(0.25)
+        let focused = try? await web.evaluateJavaScript(
+          """
+          document.querySelector('.tp-graph')?.getAttribute('aria-valuemax') === '10000'
+          && document.querySelectorAll('.tp-phase').length === 3
+          && !document.querySelector('.host .online, .demo') && !window.qaErrors.length
+          """)
+        joint = focused as? Bool == true
+        break
+      }
+      await wait(0.1)
+    }
+    if !joint { failures += 1 }
+    log += "\(joint ? "PASS" : "FAIL") · offline hardware, GPU identity and single-step review\n"
+    await snap("joint")
     try? log.write(
       to: root.appendingPathComponent("results.txt"), atomically: true, encoding: .utf8)
     print(log)

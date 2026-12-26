@@ -1,0 +1,232 @@
+.correlated-scene {
+  container-type: inline-size;
+  width: 100%;
+  margin-block: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.cs-head,
+.cs-picker,
+.cs-picker button,
+.cs-tools,
+.cs-tools button,
+.cs-events h4,
+.cs-match,
+.cs-footer {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.cs-head {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 9px;
+}
+.cs-head time {
+  margin-left: auto;
+}
+.cs-head span {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cs-head time,
+.cs-events time,
+.cs-match strong {
+  font: 11px var(--mono);
+}
+.cs-picker {
+  border: 1px solid var(--line);
+  padding: 2px;
+  border-radius: 8px;
+  gap: 2px;
+}
+.cs-picker button,
+.cs-tools button {
+  padding: 5px 9px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.cs-picker button[aria-pressed='true'] {
+  background: var(--active-bg);
+  color: var(--active-text);
+}
+.cs-content {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(211px, 25%);
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  min-height: 315px;
+  height: clamp(315px, 38vh, 427px);
+}
+.cs-board {
+  position: relative;
+  min-height: 0;
+}
+.cs-board .mf-peers {
+  left: 12px;
+  bottom: 37px;
+}
+.cs-footer,
+.cs-tools {
+  position: absolute;
+  z-index: 3;
+}
+.cs-tools {
+  right: 10px;
+  top: 9px;
+  gap: 3px;
+}
+.cs-tools button,
+.cs-footer span,
+.cs-footer button {
+  background: var(--float);
+  border: 1px solid var(--float-border);
+  color: var(--secondary);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 11px;
+}
+.cs-footer {
+  left: 12px;
+  bottom: 7px;
+  max-width: calc(100% - 24px);
+}
+.cs-footer span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cs-events {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 15px;
+  gap: 12px;
+  min-width: 0;
+  border-left: 1px solid var(--line);
+}
+.cs-events h4 {
+  font-size: 12px;
+  margin: 0;
+  font-weight: 570;
+  color: var(--text);
+}
+.cs-events time,
+.cs-match strong {
+  margin-left: auto;
+}
+.cs-events h4 i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--teal);
+}
+.cs-events .cs-match {
+  color: var(--active-text);
+  font-size: 11px;
+}
+.cs-events .cs-match strong {
+  font-size: 15px;
+}
+.cs-events > small {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  line-height: 1.6;
+  font-size: 11px;
+}
+.cs-stack {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: auto;
+  flex: 1;
+}
+.cs-stack button {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  flex: none;
+  text-align: left;
+  justify-content: start;
+  height: auto;
+  gap: 3px;
+  padding: 8px 9px 10px;
+  overflow: hidden;
+  background: var(--vx-control);
+  border: 1px solid var(--line);
+  --event: var(--teal);
+}
+.cs-stack button[data-kind='phase'] {
+  --event: var(--orange, #cb942d);
+}
+.cs-stack button[data-kind='communication'] {
+  --event: var(--purple);
+}
+.cs-stack button[data-kind='other'] {
+  --event: var(--blue);
+}
+.cs-stack button span,
+.cs-stack button small {
+  display: block;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+}
+.cs-stack button small {
+  color: var(--muted);
+  font-size: 10px;
+}
+.cs-stack button i {
+  position: absolute;
+  height: 2px;
+  background: var(--event);
+  bottom: 0;
+  left: 0;
+}
+.cs-missing {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+@container (max-width:685px) {
+  .cs-content {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+  .cs-board,
+  .cs-missing {
+    height: 290px;
+  }
+  .cs-events {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding: 10px;
+  }
+  .cs-stack {
+    flex-direction: row;
+    flex: none;
+  }
+  .cs-stack button {
+    max-width: 190px;
+    min-width: 130px;
+  }
+  .cs-head span {
+    display: none;
+  }
+  .cs-events > small {
+    display: none;
+  }
+}

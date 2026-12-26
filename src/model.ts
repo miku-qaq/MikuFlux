@@ -1,4 +1,7 @@
 import type { GPU, Host, Num, Sample } from './types.ts'
+const physicalGPU = /^GPU-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
+export const gpuIdentity = (id?: string | null) => (id && physicalGPU.test(id) ? id.toLowerCase() : undefined)
+export const deviceLabel = (id: string) => (gpuIdentity(id) ? id.slice(0, 12) + '…' + id.slice(-4) : id)
 export const stamp = (ts?: number) => (ts ? new Date(ts).toTimeString().slice(0, 8) : '—')
 export const avg = (values: Num[]) => {
   const arr = values.filter((v): v is number => v != null && Number.isFinite(v))
@@ -17,6 +20,17 @@ export const idle = (s: Sample, g: GPU) =>
   s.processes !== null &&
   !s.processes.some((p) => p.gpu === g.index)
 export const online = (h: Host) => h.status === 'online' && !!h.sample
+// Only act on the explicit process-to-device mapping. Several ranks may
+// share a device, and visible device ordinals in a job may be remapped.
+export function torchDevice(s?: Sample) {
+  if (!s?.processes || s.demo) return
+  const ids = new Set(
+    s.processes
+      .filter((p) => p.framework === 'pytorch' || p.framework === 'pytorch-autograd')
+      .map((p) => p.gpu),
+  )
+  if (ids.size === 1) return s.gpus.find((g) => ids.has(g.index))
+}
 export function summary(s?: Sample) {
   const g = s?.gpus || []
   return {

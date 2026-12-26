@@ -20,6 +20,7 @@ import {
 import type { Host, Lang, Link, Metric, Num, Sample } from './types'
 import { fmt, gib, percent, rate, summary, stamp } from './model'
 import { HostMetrics, Icon, Meter, SourceLine } from './ui'
+import LoadPulse from './views/LoadPulse'
 
 function Spark({
   history,
@@ -172,6 +173,7 @@ interface Props {
   processes: () => void
   select: (id: number) => void
   pick: (h: string) => void
+  onSeek: (time: number) => void
 }
 export default function Inspector({
   s,
@@ -187,6 +189,7 @@ export default function Inspector({
   processes,
   select,
   pick,
+  onSeek,
 }: Props) {
   const z = lang === 'zh'
   const g = s?.gpus.find((g) => g.index === selected)
@@ -303,6 +306,14 @@ export default function Inspector({
                   <Spark history={history} id={g.index} metric="memUsed" color={blue} max={g.memTotal || 1} />
                   <Row name={z ? '显存活动' : 'Memory activity'}>{fmt(g.memUtil, '%')}</Row>
                 </section>
+                <LoadPulse
+                  key={JSON.stringify([s.host, s.demo, g.index, g.uuid, g.bus, g.name])}
+                  sample={s}
+                  gpu={g}
+                  history={history}
+                  lang={lang}
+                  onSeek={onSeek}
+                />
                 <section>
                   <Row
                     name={

@@ -5,6 +5,8 @@
 .tp-controls {
   gap: 6px;
 }
+.tp-controls .tp-equal[aria-pressed='true'],
+.tp-controls .tp-skip[aria-pressed='true'],
 .tp-controls .tp-play {
   color: var(--teal);
   background: var(--active-bg);

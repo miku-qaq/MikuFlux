@@ -1,6 +1,7 @@
 import type { Span, EventKind } from '../views/traceParser'
 import { trainingSteps } from '../views/traceSteps.ts'
 import type { Lang } from '../types'
+import { deviceLabel } from '../model.ts'
 
 export const channels: EventKind[] = ['compute', 'communication', 'phase', 'other']
 export interface TraceGroup {
@@ -75,7 +76,7 @@ export function traceGroups(events: Span[], lang: Lang) {
     const thread = (z ? '线程 ' : 'Thread ') + empty(first.tid)
     const cpu = !first.device && !first.kernel && spans.some(isCPU)
     const label = first.device
-      ? (z ? '设备 ' : 'Device ') + first.device
+      ? (z ? '设备 ' : 'Device ') + deviceLabel(first.device)
       : first.kernel
         ? 'Kernel'
         : (cpu ? 'CPU ' : '') + thread
