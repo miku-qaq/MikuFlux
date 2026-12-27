@@ -8,6 +8,7 @@ export interface Observation {
   sm?: number
   mem?: number
   smAt?: number
+  smSource?: 'nvml' // Older captures and CLI fallback use pmon
   cpu?: number
   family?: string
   launcher?: string
@@ -30,6 +31,7 @@ export interface Observation {
   cp?: number
   batch?: number
   step?: number
+  stepScope?: 'matched' | 'mismatch' // explicit log rank compared with this worker
   total?: number
   loss?: number
   lr?: number

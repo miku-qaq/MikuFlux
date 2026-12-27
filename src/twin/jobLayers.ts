@@ -23,6 +23,7 @@ export function recordedEvent(job: Observation) {
   const { scope, step, logAt, activeLayer, phase } = job
   if (
     scope !== 'owner' ||
+    job.stepScope === 'mismatch' ||
     (phase !== 'forward' && phase !== 'backward' && phase !== 'optimizer') ||
     step == null ||
     !Number.isSafeInteger(step) ||

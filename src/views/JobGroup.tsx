@@ -3,7 +3,7 @@ import { ArrowUpRight, ChevronLeft, ChevronRight, Network } from 'lucide-react'
 import type { Lang, Sample } from '../types'
 import { fmt } from '../model'
 import type { Job } from './jobs'
-import { groupAt, type Dispatch, type RankLane } from './jobGroup.ts'
+import { groupAt, type Dispatch, type RankLane, type WorkerStep, type RankProgress } from './jobGroup.ts'
 import './job-group.css'
 
 interface Props {
@@ -62,15 +62,66 @@ function RouteRecord({ dispatch, lang, onJump }: Pick<Props, 'lang' | 'onJump'> 
   )
 }
 
+function WorkerProgress({ progress, world, z }: { progress: RankProgress; world: number; z: boolean }) {
+  const { current, spread, totalConflict } = progress
+  const info = z
+    ? '仅比较近 60 秒内文件更新且 Rank 匹配的日志。步差为最大步号减最小步号。日志缓冲和采样时刻都会影响步差。'
+    : 'Compares rank-matched logs updated within 60 seconds. Spread is the highest minus the lowest step. Buffering and sample timing can change it.'
+  return (
+    <div className="jg-progress" title={info}>
+      <div>
+        <span>
+          {z ? '近 60 秒已核对' : 'Matched · 60 s'} {current}/{world}
+        </span>
+        <b className="jg-spread">
+          {z ? '日志步差' : 'Step spread'} {spread ?? '—'}
+        </b>
+      </div>
+      <i aria-hidden="true">
+        <i style={{ width: (current / world) * 100 + '%' }} />
+      </i>
+      {totalConflict ? (
+        <p>{z ? '日志总步数冲突，暂停比较。' : 'Inconsistent step totals. Comparison paused.'}</p>
+      ) : (
+        spread != null && (
+          <p>
+            {z ? 'Δ 相对最高日志步号，写入可能延迟。' : 'Δ vs highest logged step. Writes may be delayed.'}
+          </p>
+        )
+      )}
+    </div>
+  )
+}
+
+function describeStep(reading: WorkerStep, z: boolean): string {
+  switch (reading.state) {
+    case 'missing':
+      return z ? '暂无日志步号' : 'Step unavailable'
+    case 'mismatch':
+      return z ? '其他 Rank 的日志' : 'Different rank in log'
+    case 'conflict':
+      return z ? '同进程日志记录冲突' : 'Conflicting worker logs'
+  }
+  const value = 'Step ' + reading.step + (reading.total != null ? ' / ' + reading.total : '')
+  const minutes = Math.floor(reading.age / 60_000)
+  if (reading.state === 'unverified') return (z ? 'Rank 未核对' : 'Unverified rank') + ' · ' + value
+  if (reading.state === 'stale') return value + ' · ' + minutes + (z ? ' 分钟前' : ' min ago')
+  return value + (reading.delta == null ? '' : ' · Δ ' + reading.delta)
+}
+
 function Members({
   job,
   lang,
   onJump,
   members,
   hosts,
+  progress,
+  world,
 }: Pick<Props, 'job' | 'lang' | 'onJump'> & {
   members: RankLane[]
   hosts: number
+  progress: RankProgress
+  world: number
 }) {
   const z = lang === 'zh'
   const [chosen, setChosen] = useState<number>()
@@ -82,6 +133,7 @@ function Members({
   const label = showSM ? (z ? '进程 SM' : 'Process SM') : z ? '进程显存' : 'Process VRAM'
   return (
     <>
+      <WorkerProgress {...{ progress, world, z }} />
       <div className="jg-label">
         <span>
           {hosts} {z ? '台主机' : hosts === 1 ? 'host' : 'hosts'}
@@ -92,13 +144,20 @@ function Members({
         const active = other.key === job.key
         const device = (other.gpu.vendor === 'NVIDIA' ? 'GPU ' : 'NPU ') + other.gpu.index
         const value = showSM ? fmt(sm, '%') : fmt(other.process.memory, ' MiB')
+        const { reading, devices } = progress.workers.get(rank)!
+        const step = describeStep(reading, z)
+        const count = devices > 1 ? devices + (z ? ' 卡' : ' devices') : ''
         const title = [
           'Rank ' + rank,
           sample.host,
           device,
           'PID ' + other.process.pid,
           label + ' ' + value,
-        ].join(' · ')
+          step,
+          count,
+        ]
+          .filter(Boolean)
+          .join(' · ')
         return (
           <button
             key={other.key}
@@ -121,6 +180,10 @@ function Members({
                 </i>
               )}
             </strong>
+            <span className="jg-step" data-state={reading.state}>
+              <span>{step}</span>
+              {count && <span>{count}</span>}
+            </span>
           </button>
         )
       })}
@@ -164,7 +227,18 @@ export default function JobGroup({ sample, job, peers, lang, onJump }: Props) {
       </h4>
       {group.dispatch && <RouteRecord dispatch={group.dispatch} lang={lang} onJump={onJump} />}
       {group.state === 'joined' ? (
-        <Members key={job.key} {...{ job, lang, onJump, members: group.members, hosts: group.hosts }} />
+        <Members
+          key={job.key}
+          {...{
+            job,
+            lang,
+            onJump,
+            members: group.members,
+            hosts: group.hosts,
+            progress: group.progress,
+            world: group.world,
+          }}
+        />
       ) : (
         <p>
           {group.state === 'conflict'

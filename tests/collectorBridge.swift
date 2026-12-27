@@ -147,10 +147,10 @@ private final class Log {
         print("✓ Framework hint allow-list and legacy or invalid process fields")
 
         let observation: Object = ["started": 8192, "scope": "owner", "family": "Qwen",
-            "launcher": "Megatron", "cpu": 215.7, "sm": 0, "mem": 31, "smAt": 80, "tp": 2,
+            "launcher": "Megatron", "cpu": 215.7, "sm": 0, "mem": 31, "smAt": 80, "smSource": "nvml", "tp": 2,
             "heads": 32, "layers": 48, "step": 7, "loss": 0.419, "lr": 0.001, "total": 200,
             "rank": 0, "world": 8, "runId": "00112233445566778899aabb", "config": true,
-            "phase": "forward", "activeLayer": 0,
+            "phase": "forward", "activeLayer": 0, "stepScope": "matched",
             "logAt": 91, "output": "file", "text": "private", "args": "private", "paths": "private"]
         var withJob = body
         withJob["processes"] = [["pid": 9, "gpu": 0, "name": "python", "observation": observation] as Object]
@@ -163,11 +163,23 @@ private final class Log {
         precondition(job["phase"] as? String == "forward" && job["activeLayer"] as? Int == 0)
         precondition(job["config"] as? Bool == true && job["runId"] as? String == "00112233445566778899aabb")
         precondition(job["rank"] as? Int == 0 && job["world"] as? Int == 8)
+        precondition(job["stepScope"] as? String == "matched")
+        precondition(job["smSource"] as? String == "nvml")
+        precondition(JobObservation.clean(observation, remote:5100)?["smSource"] == nil)
+        var shared = observation
+        shared["smSource"] = "private"
+        precondition(JobObservation.clean(shared, remote:100)?["smSource"] == nil)
+        shared["stepScope"] = "mismatch"
+        let mismatch = JobObservation.clean(shared, remote:100)!
+        precondition(mismatch["stepScope"] as? String == "mismatch" && mismatch["step"] as? Int == 7)
+        precondition(["lr", "loss", "total", "phase", "activeLayer"].allSatisfy { mismatch[$0] == nil })
+        shared["stepScope"] = "unfiltered"
+        precondition(JobObservation.clean(shared, remote:100)?["stepScope"] == nil)
         precondition(job["text"] == nil && job["args"] == nil && job["paths"] == nil)
         let off = ProbeWire.sample(packet, host:"fixture", interval:1, now:100, hints:false)!
         let filtered = (off["processes"] as! [Object])[0]["observation"] as! Object
         precondition(filtered["sm"] != nil && filtered["step"] == nil && filtered["family"] == nil)
-        let privateKeys = ["world", "rank", "runId", "config", "phase", "activeLayer"]
+        let privateKeys = ["world", "rank", "runId", "config", "phase", "activeLayer", "stepScope"]
         precondition(privateKeys.allSatisfy { filtered[$0] == nil })
         for scope in ["other","unknown"] {
             var foreign = observation
@@ -205,7 +217,7 @@ private final class Log {
             var changed = observation
             changed[key] = val
             let row = JobObservation.clean(changed,remote:100)!
-            precondition(row["runId"] == nil && row["rank"] == nil && row["world"] == nil)
+            precondition(row["runId"] == nil && row["rank"] == nil && row["world"] == nil && row["stepScope"] == nil)
         }
         var phase = observation
         phase["activeLayer"] = 48

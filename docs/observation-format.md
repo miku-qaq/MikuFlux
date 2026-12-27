@@ -14,16 +14,16 @@ MikuFlux 可以从已有的启动参数和训练日志中提取模型信息。�
 python pretrain_gpt.py --num-layers 32 --hidden-size 4096 --num-attention-heads 32 --seq-length=2048 --tensor-model-parallel-size 2
 ```
 
-- 可执行文件、Python 脚本入口或 `python -m` 模块可以标明 `Megatron`、`DeepSpeed`、`torchrun`、`Transformers`、`Accelerate`、`PyTorch`、`UniAP`。例如 `torch.distributed.run` 显示为 torchrun，`run_clm.py` 显示为 Transformers，`uniap.train`、`uniap_train.py`、`train_uniap.py` 显示为 UniAP。入口优先，未识别时可用启用的 `--deepspeed` 标记。普通 Python 进程、目录名或 `train.py` 本身不能证明框架。
+- 可执行文件、Python 脚本入口或 `python -m` 模块可以标明 `Megatron`、`DeepSpeed`、`torchrun`、`Transformers`、`Accelerate`、`PyTorch`、`UniAP`。例如 `torch.distributed.run` 显示为 torchrun，`run_clm.py`、`run_qa_no_trainer.py` 与 `run_image_classification.py` 显示为 Transformers，`uniap.train`、`uniap_train.py`、`train_uniap.py` 显示为 UniAP。入口优先，未识别时可用启用的 `--deepspeed` 标记或指向 JSON 的 `--deepspeed_config` 参数。显式关闭时不使用后两种线索。不会打开参数中指定的文件。普通 Python 进程、目录名或 `train.py` 本身不能证明框架。
 - **模型族**。只读取 `--model`、`--model-name`、`--model-type`、`--model-id`、`--model-path`、`--model-family`、`--model-name-or-path`、`--pretrained-model-name-or-path`、`--hf-model-name-or-path`、`--hf-model-id`、`--base-model`、`--base-model-name-or-path`、`--hf-model-name`、`--hf-model`、`--model.name`、`--arch`、`--architecture` 的值。路径只检查最后一段。识别范围为 Llama、Qwen、Mixtral、Mistral、GPT、BERT、DeepSeek、T5、Gemma、Falcon、Baichuan、Bloom、GLM、OPT、ViT、ResNet 和 Stable Diffusion。没有显式模型选项时，`pretrain_gpt.py`、`pretrain_bert.py`、`pretrain_t5.py` 提供入口级的 GPT、BERT、T5 分类。模型族只是名称线索，不会把名称中的规模数字换成参数量、层数或专家数。
 
-以下选项省略前缀 `--`。数值只接受正十进制整数。多个别名给出矛盾值或其中一项无效时，省略该字段，保留其他独立字段。
+以下选项省略前缀 `--`。数值只接受正十进制整数。多个别名给出矛盾值或其中一项无效时，省略该字段，保留其他独立字段。单层模型字段也支持 `--model.` 与 `--model_config.` 前缀，例如 `--model.num_layers=32`、`--model_config.hidden_size=4096`。这两组前缀不用于解析全局 Rank 或作业身份。
 
 | 输出 | 支持的选项 |
 |---|---|
-| 层数 `layers` | `num-layers`、`num-hidden-layers`、`n-layer`、`n-layers` |
-| 隐藏宽度 `hidden` | `hidden-size`、`d-model`、`n-embd`、`model-dim` |
-| 注意力头数 `heads` | `num-attention-heads`、`num-heads`、`n-head`、`n-heads`、`attention-heads` |
+| 层数 `layers` | `num-layers`、`num-hidden-layers`、`n-layer`、`n-layers`、`num-transformer-layers` |
+| 隐藏宽度 `hidden` | `hidden-size`、`d-model`、`n-embd`、`model-dim`、`transformer-hidden-size` |
+| 注意力头数 `heads` | `num-attention-heads`、`num-heads`、`n-head`、`n-heads`、`attention-heads`、`transformer-num-attention-heads` |
 | 专家数 `experts` | `num-experts`、`num-local-experts`、`n-routed-experts`、`moe-num-experts`、`num-moe-experts` |
 | 序列配置 `seq` | `seq-length`、`sequence-length`、`seq-len`、`max-seq-length`、`max-seq-len`、`model-max-length`、`block-size`、`cutoff-len`、`seqlen`、`max-seqlen`、`max-sequence-length`、`training.seq-len` |
 | 张量并行 `tp` | `tensor-model-parallel-size`、`tensor-parallel-size`、`tp-size`、`tp`、`tensor-parallel-degree`、`parallelism.tensor-parallel-degree` |
@@ -48,6 +48,10 @@ python pretrain_gpt.py --num-layers 32 --hidden-size 4096 --num-attention-heads 
 - 跨主机关联还要求可区分本次运行的 `--run-id`、`--rdzv-id` 或 `--distributed-run-id`。值限 12 至 128 位 ASCII 字母、数字和 `._-`，首位为字母或数字，并且至少有一个字母和一个数字。固定短名称及矛盾标记会被忽略。请确保每次启动的 ID 唯一，复用标记可能使同时运行的不同作业难以区分。
 - 探针在远端用 BLAKE2s 生成 12 字节摘要，以 24 位小写十六进制字符串回传。相同输入可以关联，摘要不保证匿名。不开启本账号识别时不生成这组数据。只有环境变量提供 Rank 和作业 ID 的进程不会据此自动合并。
 
+多个进程共写同一个日志时，不能把同一条训练进度算到所有进程头上。探针将记录中明确写出的全局 Rank 与当前进程的启动参数核对。来源一致时给出 `stepScope=matched`，明确指向另一 Rank 时为 `mismatch`。例如同一行 `[Rank 0] step 12 | loss=2.1` 在 Rank 0 上可以参与各进程的步号比较，Rank 1 只能将它作为共享日志中的进度来看。没有 Rank 标记、只有本地 Rank、多个来源相互矛盾、序号越界或日志声明的进程总数不符时，不给出归属。日志从不用于补填进程的 Rank。
+
+字典中可以同时给出 `global_rank` 和 `local_rank`。例如 `{"global_rank":2,"local_rank":0,"world_size":4,"step":7}` 属于全局 Rank 2，不能据此更新全局 Rank 0 的步号。若只有 `rank` 与 `local_rank` 而没有明确的 `global_rank`，则留作未核实。方括号内只接受完整的 Rank 标记，`[local rank 0: node 1]`、`[data parallel rank 0: group 1]` 等说明文字不能提供全局归属。
+
 ## 日志里的模型配置
 
 若进度记录之前的同一日志尾部有完整 `Model config …Config` 或 `model_config` JSON 对象，或以 `--- arguments ---` 开始、以 `--- end of arguments ---` 结束的 Megatron 点线参数表，探针可以补充缺失的维度。示例如下。
@@ -62,7 +66,7 @@ Model config Qwen2Config {
 step=12 | phase=forward | layer_idx=0
 ```
 
-模型族、层数、隐藏宽度和注意力头数中至少两项可识别才采用配置。只取顶层白名单字段。配置与启动参数冲突时丢弃整组日志配置，命令行自身有矛盾的字段也不会从日志补齐。日志中的作业标记不用于分组。最终 `config=true` 表示至少一项配置来自该日志。运行时间校验不通过时，桌面端丢弃本次日志进度及由两种来源合并的配置。
+模型族、层数、隐藏宽度和注意力头数中至少两项可识别才采用配置。只取顶层白名单字段。若 `architectures` 列表只有一个可识别的架构名，例如 `GPTNeoXForCausalLM`，可用于识别模型族。如果它与 `model_type` 冲突，丢弃本组日志配置。配置与启动参数冲突时同样丢弃整组日志配置，命令行自身有矛盾的字段也不会从日志补齐。日志中的作业标记不用于分组。最终 `config=true` 表示至少一项配置来自该日志。运行时间校验不通过时，桌面端丢弃本次日志进度及由两种来源合并的配置。
 
 仍然只读已有标准输出或标准错误指向的合规日志，范围是每个文件末尾 32 KiB。配置超出窗口、只写在配置文件中、或输出为管道时，无法从该来源取得维度。复用日志文件、多个进程共写时，配置与当前运行的对应关系仍有不确定性。
 
@@ -82,9 +86,18 @@ Epoch 1/2, Step [11/100] - Loss: 3.01 - LR: 2e-5
 [Epoch 1/2][Step 13/100]: Loss 2.99 (3.04) | LR: 0.00002
 {"step":14,"phase":"backward","layer_index":31}
 step=15 | phase=optimizer
+[global_step=16] {'loss': 2.93, 'grad_norm': 0.2, 'learning_rate': 2e-5, 'epoch': 0.16}
+Training steps: 17%|##        | 17/100 [00:06<00:28, 2.90it/s] {'loss': 2.89, 'epoch': 0.17}
+18%|##        | 18/100 [00:06<00:28, 2.90step/s, loss=2.87, lr=2e-5]
+[INFO] [timer.py:260:stop] epoch=0/micro_step=76/global_step=19, RunningAvgSamplesPerSec=64
+INFO:megatron.training.training:iteration 20/100 | lm loss: 2.81 | learning rate: 2e-5
 ```
 
-从末尾向前选择最近一条可识别的完整记录。**必须在该行明确写出步号**。其余字段只从同一行提取，不从前一行补损失、学习率或总步数。只有 epoch 和 loss 的 Trainer 输出无法匹配到具体一步。单独的进度条、未标明 step 或 iteration 的 `Epoch: [2][10/100]` 与样本计数均会跳过。显式标明验证、评估或测试的行会被跳过。嵌套字典不参与解析。括号内的平均值不覆盖当前值，例如上例读取 2.99。遇到多个步号、多个 Rank 前缀指向不同记录、重复指标、总步数小于当前步号等冲突时，放弃该条记录。
+从末尾向前选择最近一条可识别的完整记录。**必须在该行明确写出步号**。其余字段只从同一行提取，不从前一行补损失、学习率或总步数。只有 epoch 和 loss 的 Trainer 输出无法匹配到具体一步。单独的进度条、未标明 step 或 iteration 的 `Epoch: [2][10/100]` 与样本计数均会跳过。显式标明验证、评估或测试的行会被跳过。嵌套字典不参与解析。括号内的平均值不覆盖当前值，例如上例读取 2.99。遇到多个步号、重复指标、总步数小于当前步号等冲突时，放弃该条记录。多进程共写时始终按文件内最近一条可识别进度核对来源，不向前查找更早的同 Rank 步号冒充最新进度。
+
+Trainer 的损失字典本身可能没有步号。如果同一行明确写了 `Step 16/100` 或 `[global_step=16]`，可以采用该步号。对 tqdm 进度条，要求当前步、总步数和百分比一致，还要有 `Training steps` 等明确标签或 `step/s`、`s/step` 等步数单位。损失必须出现在同一段进度条的后缀或紧随其后的字典里。普通 `it/s` 可能在计数批次或样本，缺少步数标签时留空。回车重绘之前的旧值、相邻行、仅有 epoch 的记录均不会用来推算步号。
+
+对 DeepSpeed 的 `epoch=…/micro_step=…/global_step=…` 计时行，只取最后的全局步号。上例是第 19 步，损失未知。带 `skipped` 计数的 `steps=…` 进度行也能识别。单独的 `steps=…` 可能指计划总步数，不能确定当前进度。
 
 - `step` 为非负整数，支持 step、global_step、iteration、iter 等。平铺字典还可用 train_step、current_step、current_steps。支持 `train/step` 和 `train/global_step` 字典键。
 - `total` 为正整数，支持步号后的 `/总步数`、`of 总步数`、total_steps、max_steps、train/total_steps、train/max_steps、total_iterations、train_iters 等。步号和总步数最大为 2⁵³−1。

@@ -38,6 +38,38 @@
   gap: 1px;
   vertical-align: middle;
 }
+.jg-progress {
+  margin: 6px 0 9px;
+  font-size: 11px;
+}
+.jg-progress > div,
+.jg-step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 7px;
+}
+.jg-spread {
+  color: var(--secondary);
+  font-weight: 540;
+}
+.jg-progress i {
+  height: 3px;
+  display: block;
+  background: var(--track);
+  border-radius: 2px;
+}
+.jg-progress > i {
+  margin: 5px 0;
+}
+.jg-progress i i {
+  background: var(--teal);
+}
+.jg-progress p {
+  color: var(--muted);
+  line-height: 1.45;
+}
 .jg-label,
 .jg-pages {
   display: flex;
@@ -51,7 +83,7 @@
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr) max-content minmax(34px, max-content);
   width: 100%;
-  gap: 6px;
+  gap: 4px 6px;
   padding: 6px;
   text-align: left;
   color: var(--secondary);
@@ -66,7 +98,7 @@
   min-width: 3ch;
   font-weight: 600;
 }
-.jg-member span:first-of-type {
+.jg-member > span:first-of-type {
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -87,6 +119,19 @@
 }
 .jg-member i i {
   background: var(--purple);
+}
+.jg-step {
+  grid-column: 1 / -1;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  line-height: 1.3;
+}
+.jg-step[data-state='current'] {
+  color: var(--active-text);
+}
+.jg-step:is([data-state='conflict'], [data-state='mismatch'], [data-state='stale']) {
+  color: var(--badge-text);
 }
 .jg-pages {
   justify-content: flex-end;

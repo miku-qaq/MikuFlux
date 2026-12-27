@@ -170,10 +170,18 @@ export function jobStage(
       event && (width < 640 || width < height * 1.5)
         ? Math.max(padY, Math.min(height * 0.31, label.offsetTop + label.offsetHeight + 7))
         : padY
-    const units = Math.max(1, Math.min((width - 2 * padX) / side, (height - padY - topPad) / (top - bottom)))
+    const panel = holder.parentElement?.querySelector<HTMLElement>('.mf-js-history')
+    const bottomPad =
+      panel?.offsetHeight && (width < 840 || width < height * 1.57)
+        ? Math.max(padY, Math.min(height * 0.31, height - panel.offsetTop + 4))
+        : padY
+    const units = Math.max(
+      1,
+      Math.min((width - 2 * padX) / side, (height - bottomPad - topPad) / (top - bottom)),
+    )
     const w = width / (2 * units),
       h = height / (2 * units)
-    const center = (bottom + top) / 2 + (topPad - padY) / (2 * units)
+    const center = (bottom + top) / 2 + (topPad - bottomPad) / (2 * units)
     Object.assign(camera, { left: -w, right: w, top: center + h, bottom: center - h })
     camera.updateProjectionMatrix()
     camera.updateMatrixWorld()

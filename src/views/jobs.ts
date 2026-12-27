@@ -38,7 +38,7 @@ export function jobsAt(s?: Sample): Job[] {
 }
 
 export function priority({ observation: o, process: p }: Job) {
-  if (o.scope === 'owner' && o.step != null) return 5
+  if (o.scope === 'owner' && o.step != null && o.stepScope !== 'mismatch') return 5
   if (o.scope === 'owner' && (o.family || o.layers || o.launcher)) return 4
   if (o.scope === 'owner' && o.rank != null && o.world && o.runId) return 4
   if (p.framework && o.scope === 'owner') return 3
@@ -89,7 +89,8 @@ export function recentJob(history: Sample[], current: Sample, job: Job) {
       p.mem = o.mem
       lastSM = o.smAt
     }
-    if (o.scope === 'owner' && o.step != null && (o.step !== lastStep || (!hasLoss && o.loss != null))) {
+    const usable = o.scope === 'owner' && o.stepScope !== 'mismatch'
+    if (usable && o.step != null && (o.step !== lastStep || (!hasLoss && o.loss != null))) {
       if (lastStep != null && o.step < lastStep) {
         lastRecord = undefined
         for (const point of points) {
@@ -105,7 +106,7 @@ export function recentJob(history: Sample[], current: Sample, job: Job) {
       hasLoss = o.loss != null
       lastStep = o.step
     }
-    if (o.scope === 'owner' && o.step != null && o.logAt != null && o.phase) {
+    if (usable && o.step != null && o.logAt != null && o.phase) {
       const ordinal =
         o.phase !== 'optimizer' &&
         o.activeLayer != null &&

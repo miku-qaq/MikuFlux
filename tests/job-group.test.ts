@@ -229,3 +229,114 @@ test('Missing, out-of-range and malformed dispatch observations leave no route',
     assert.equal(joined(s).dispatch, undefined)
   }
 })
+
+const logged = (step: number, extra: Partial<Observation> = {}): Partial<Observation> => ({
+  step,
+  output: 'file',
+  logAt: 7800,
+  stepScope: 'matched',
+  ...extra,
+})
+
+test('Step comparison uses distinct matched ranks across hosts, including step zero and equal steps', () => {
+  const a = sample('one', proc(0, 1, logged(0)), proc(0, 2, logged(0)))
+  const b = { ...sample('two', proc(1, 1, logged(13, { logAt: 99900 }))), remoteTs: 100000 }
+  const { progress } = joined(a, b)
+  assert.equal(progress.current, 2)
+  assert.equal(progress.workers.get(0)?.devices, 2)
+  assert.equal(progress.spread, 13)
+  assert.deepEqual(progress.workers.get(0)?.reading, {
+    state: 'current',
+    step: 0,
+    age: 500,
+    total: undefined,
+    delta: -13,
+  })
+  assert.deepEqual(progress.workers.get(1)?.reading, {
+    state: 'current',
+    step: 13,
+    age: 100,
+    total: undefined,
+    delta: 0,
+  })
+  const tied = joined(a, sample('two', proc(1, 1, logged(0))))
+  assert.equal(tied.progress.spread, 0)
+  assert.equal(joined(a).progress.spread, undefined)
+})
+
+test('File age uses the host clock and cannot freshen on a repeated poll; only matched steps count', () => {
+  const s = {
+    ...sample(
+      'one',
+      proc(0, 1, logged(15, { logAt: 40001 })),
+      proc(1, 2, logged(84, { logAt: 40000 })),
+      proc(2, 1, logged(99, { logAt: 99999, stepScope: undefined })),
+      proc(3, 2, logged(105, { logAt: 99999, stepScope: 'mismatch' })),
+      proc(4, 1),
+    ),
+    remoteTs: 100000,
+  }
+  const { progress } = joined(s)
+  assert.equal(progress.current, 1)
+  assert.equal(progress.spread, undefined)
+  assert.deepEqual(
+    [...progress.workers.values()].map(({ reading }) => reading.state),
+    ['current', 'stale', 'unverified', 'mismatch', 'missing'],
+  )
+  assert.deepEqual(progress.workers.get(3)?.reading, { state: 'mismatch' })
+  assert.equal(joined({ ...s, ts: 11000, remoteTs: 101000 }).progress.current, 0)
+})
+
+test('Disagreement across GPUs of one PID removes just that worker from step comparisons', () => {
+  for (const alt of [
+    logged(9),
+    logged(8, { total: 100 }),
+    logged(8, { logAt: 7700 }),
+    logged(8, { stepScope: 'mismatch' }),
+    {},
+  ]) {
+    const s = sample(
+      'one',
+      proc(0, 1, logged(8)),
+      proc(0, 2, alt),
+      proc(1, 1, logged(19)),
+      proc(3, 2, logged(21)),
+    )
+    const { progress, seen } = joined(s)
+    assert.equal(seen, 3)
+    assert.equal(progress.current, 2)
+    assert.equal(progress.spread, 2)
+    assert.deepEqual(progress.workers.get(0), { devices: 2, reading: { state: 'conflict' } })
+  }
+})
+
+test('Incompatible totals block deltas across ranks but preserve each reported step', () => {
+  for (const other of [logged(12, { total: 47 }), logged(22)]) {
+    const s = sample('one', proc(0, 1, logged(15, { total: 20 })), proc(1, 2, other))
+    const { progress } = joined(s)
+    assert.equal(progress.totalConflict, true)
+    assert.equal(progress.current, 2)
+    assert.equal(progress.spread, undefined)
+    assert.deepEqual(progress.workers.get(0)?.reading, { state: 'current', step: 15, total: 20, age: 500 })
+  }
+})
+
+test('Malformed step values, future writes and non-file sources cannot supply worker progress', () => {
+  for (const fields of [
+    { step: -1 },
+    { step: 1.75 },
+    { step: 2 ** 53 },
+    { total: 2 },
+    { output: 'tty' },
+    { output: 'pipe' },
+    { logAt: 8301 },
+    { logAt: 0 },
+    { logAt: undefined },
+  ] satisfies Partial<Observation>[]) {
+    const { progress } = joined(sample('one', proc(0, 1, logged(4, fields))))
+    assert.equal(progress.current, 0)
+    assert.equal(progress.workers.get(0)?.reading.state, 'missing')
+  }
+  const noClock = { ...sample('one', proc(0, 1, logged(11))), remoteTs: undefined }
+  assert.equal(joined(noClock).progress.current, 0)
+})

@@ -24,7 +24,7 @@ atexit.register(_mf_usage)
 def measure(host, frames, hints):
     root = Path(__file__).resolve().parents[1] / 'native'
     body = HEADER + (b'' if hints else b'MF_JOB_HINTS=False\n')
-    body += (root / 'observation.py').read_bytes() + b'\n' + (root / 'probe.py').read_bytes()
+    body += b'\n'.join((root / f).read_bytes() for f in ('observation.py', 'nvml_driver.py', 'probe.py'))
     command = "python3 -I -B -u -c 'import sys;exec(sys.stdin.buffer.read(%d))' 1" % len(body)
     args = ['/usr/bin/ssh', '-T', '-oBatchMode=yes', '-oIgnoreUnknown=UseKeychain',
             '-oUseKeychain=yes', '-oStrictHostKeyChecking=yes', '-oUpdateHostKeys=no',
@@ -38,7 +38,8 @@ def measure(host, frames, hints):
         import selectors
         import os
         timestamps, sizes = [], []
-        gauges = dict(devices=0, ownerLanes=0, modelLanes=0, stepLanes=0, rankLanes=0, phaseLanes=0)
+        gauges = dict(devices=0, driverFrames=0, cliInventoryFrames=0, driverSmFrames=0,
+                      processLanes=0, smLanes=0, ownerLanes=0, modelLanes=0, stepLanes=0, rankLanes=0, phaseLanes=0)
         sm_frames = 0
         deadline = time.monotonic() + 25 + frames * 1.5
         remainder = b''
@@ -65,9 +66,15 @@ def measure(host, frames, hints):
                         if not line.startswith(b'MF1 ') or len(timestamps) >= frames:
                             continue
                         row = json.loads(line[4:])
+                        source = row.get('source', '')
+                        gauges['driverFrames'] += source.startswith('NVML driver')
+                        gauges['cliInventoryFrames'] += 'nvidia-smi' in source
                         timestamps.append(row['ts'])
                         sizes.append(len(line) + 1)
                         obs = [p.get('observation', {}) for p in row['processes'] or []]
+                        gauges['driverSmFrames'] += any('sm' in o and o.get('smSource') == 'nvml' for o in obs)
+                        gauges['processLanes'] = max(gauges['processLanes'], len(obs))
+                        gauges['smLanes'] = max(gauges['smLanes'], sum('sm' in o for o in obs))
                         mine = [o for o in obs if o.get('scope') == 'owner']
                         sm_frames += any('sm' in o for o in obs)
                         gauges['devices'] = max(gauges['devices'], len(row['gpus']))

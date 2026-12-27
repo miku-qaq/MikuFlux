@@ -418,3 +418,65 @@
 .jt-events [data-phase='optimizer'] b {
   color: var(--purple);
 }
+
+.jt-peers {
+  font-size: 11px;
+}
+.jt-peers > small {
+  display: block;
+  font-size: 11px;
+  line-height: 1.5;
+  margin-top: 5px;
+}
+.jt-peer-head,
+.jt-peer-list button {
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) 1fr minmax(0, 1.14fr);
+  align-items: center;
+  text-align: right;
+  gap: 8px;
+  padding: 5px 7px;
+  width: 100%;
+}
+.jt-peer-list {
+  max-height: 136px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.jt-peer-list button {
+  font: 11px/17px var(--mono);
+  border-radius: 5px;
+  color: var(--secondary);
+}
+.jt-peer-list button:hover {
+  background: var(--hover);
+}
+.jt-peer-list button[aria-current='true'] {
+  color: var(--active-text);
+  background: var(--active-bg);
+}
+.jt-peer-head span:first-child,
+.jt-peer-list button span:first-child {
+  text-align: left;
+}
+.jt-peer-list span {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.jt-peer-list span:nth-child(2) {
+  display: flex;
+  justify-content: flex-end;
+  gap: 5px;
+  align-items: center;
+}
+.jt-peer-list i {
+  flex: 1;
+  border-radius: 2px;
+  background: var(--line);
+  height: 4px;
+}
+.jt-peer-list i i {
+  display: block;
+  background: var(--purple);
+}

@@ -160,9 +160,64 @@ function configRows(o: Observation, z: boolean) {
   ] as const
 }
 
+function DevicePeers({ jobs, job, choose, z }: Pick<Props, 'jobs' | 'choose'> & { job: Job; z: boolean }) {
+  // Same sample, same GPU only. Sharing a device says nothing about whether
+  // these processes belong to the same training job or share an SM window.
+  const lanes = jobs.filter((other) => other.gpu.index === job.gpu.index)
+  if (lanes.length < 2) return null
+  lanes.sort((a, b) => a.process.pid - b.process.pid)
+  const nvidia = job.gpu.vendor === 'NVIDIA'
+  return (
+    <section className="jt-peers">
+      <h4>
+        <Cpu size={14} />
+        {z ? '同卡进程' : 'On this device'} · {lanes.length}
+        <small>{device(job)}</small>
+      </h4>
+      <div className="jt-peer-head">
+        <span>PID</span>
+        <span>{nvidia ? 'SM' : 'CPU'}</span>
+        <span>{z ? '显存' : 'VRAM'}</span>
+      </div>
+      <div className="jt-peer-list">
+        {lanes.map((other) => {
+          const { process: p, observation: o } = other
+          const activity = nvidia ? o.sm : o.cpu
+          const current = other.key === job.key
+          return (
+            <button
+              key={other.key}
+              data-pid={p.pid}
+              aria-current={current}
+              title={title(other) + ' · PID ' + p.pid + (nvidia && o.smAt ? ' · ' + time(o.smAt) : '')}
+              onClick={() => choose(other)}
+            >
+              <span>{p.pid}</span>
+              <span>
+                {nvidia && activity != null && (
+                  <i aria-hidden>
+                    <i style={{ width: activity + '%' }} />
+                  </i>
+                )}
+                {fmt(activity, '%')}
+              </span>
+              <span>{fmt(p.memory, ' MiB')}</span>
+            </button>
+          )
+        })}
+      </div>
+      <small>
+        {z ? '点击切换进程，活动读数独立采样。' : 'Select a process. Activity is sampled separately.'}
+      </small>
+    </section>
+  )
+}
+
 function Details({
   sample,
   job,
+  jobs,
+  choose,
   history,
   seek,
   z,
@@ -173,6 +228,8 @@ function Details({
 }: {
   sample: Sample
   job: Job
+  jobs: Job[]
+  choose: Props['choose']
   history: Sample[]
   peers: Sample[]
   onJump: Props['onJump']
@@ -203,21 +260,29 @@ function Details({
       ? z
         ? '模型信息识别已关闭，可在设置中开启。'
         : 'Model hints are disabled in Settings.'
-      : o.step != null
+      : o.stepScope === 'mismatch'
         ? z
-          ? '显示输出文件中最近识别到的训练步。'
-          : 'Latest recognized step in the output file.'
-        : o.output === 'file'
+          ? '输出文件最近的步号属于其他 Rank，已排除。'
+          : 'The latest logged step is for a different rank and is excluded.'
+        : o.step != null && o.rank != null && !o.stepScope
           ? z
-            ? '输出文件中尚未识别到完整训练步。'
-            : 'No complete training step recognized in the file.'
-          : o.output === 'pipe' || o.output === 'tty'
+            ? '显示日志步号。记录未注明可核对的全局 Rank。'
+            : 'The logged step has no verifiable global rank.'
+          : o.step != null
             ? z
-              ? '输出指向终端或管道，未读取内容。'
-              : 'Terminal and pipe output are not read.'
-            : z
-              ? '未发现可读的训练输出文件。'
-              : 'No readable training output file.'
+              ? '显示输出文件中最近识别到的训练步。'
+              : 'Latest recognized step in the output file.'
+            : o.output === 'file'
+              ? z
+                ? '输出文件中尚未识别到完整训练步。'
+                : 'No complete training step recognized in the file.'
+              : o.output === 'pipe' || o.output === 'tty'
+                ? z
+                  ? '输出指向终端或管道，未读取内容。'
+                  : 'Terminal and pipe output are not read.'
+                : z
+                  ? '未发现可读的训练输出文件。'
+                  : 'No readable training output file.'
   return (
     <aside className="jt-detail">
       <div className="jt-head">
@@ -243,7 +308,7 @@ function Details({
           </b>
         </div>
       )}
-      {o.step != null && (
+      {o.step != null && o.stepScope !== 'mismatch' && (
         <section className="jt-log">
           <div className="jt-row">
             <strong>
@@ -297,6 +362,7 @@ function Details({
         </section>
       )}
       <JobGroup {...{ sample, job, peers, lang, onJump }} />
+      <DevicePeers {...{ jobs, job, choose, z }} />
       {params.length > 0 && (
         <section>
           <h4>
@@ -347,12 +413,16 @@ function Details({
           {o.smAt != null ? (
             <div
               title={
-                z
-                  ? 'pmon 查询完成时的远端时间。进程与整卡采样窗口不同。'
-                  : 'Remote pmon completion time. Device and process windows differ.'
+                o.smSource === 'nvml'
+                  ? z
+                    ? '驱动记录的进程采样时间。未报告的进程活动保持缺测。'
+                    : 'Process timestamp from the driver. Unreported activity remains unknown.'
+                  : z
+                    ? 'pmon 查询完成时的远端时间。进程与整卡采样窗口不同。'
+                    : 'Remote pmon completion time. Device and process windows differ.'
               }
             >
-              <span>nvidia-smi pmon</span>
+              <span>{o.smSource === 'nvml' ? 'NVML' : 'nvidia-smi pmon'}</span>
               <time>{time(o.smAt)}</time>
             </div>
           ) : job.gpu.vendor === 'NVIDIA' ? (
@@ -459,6 +529,10 @@ export default function JobTwin({
             <div className="jt-scene" aria-hidden={gap || undefined}>
               <JobScene
                 key={job.key}
+                history={history}
+                sample={sample}
+                task={job}
+                seek={gap ? undefined : seek}
                 gpu={job.gpu}
                 job={scope}
                 lang={lang}
@@ -495,7 +569,7 @@ export default function JobTwin({
               </span>
             </aside>
           ) : (
-            <Details {...{ sample, history, job, z, seek, hints, peers, onJump, lang }} />
+            <Details {...{ sample, history, jobs, job, choose, z, seek, hints, peers, onJump, lang }} />
           )}
         </div>
       ) : (

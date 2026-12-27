@@ -337,3 +337,147 @@
     left: -1px;
   }
 }
+.mf-js-history {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  width: min(246px, 100cqw - 166px);
+  padding: 7px 10px;
+  border: 1px solid var(--float-border);
+  border-radius: 8px;
+  box-shadow: 0 2px 8px var(--float-shadow);
+  background: var(--float);
+  color: var(--secondary);
+  font-size: 11px;
+  --row: 25px;
+}
+.mf-js-history header,
+.mf-js-history footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mf-js-history header {
+  color: var(--text);
+  font-weight: 550;
+  margin-bottom: 3px;
+  white-space: nowrap;
+}
+.mf-js-history header svg,
+.mf-jh-sm {
+  color: var(--purple);
+}
+.mf-jh-vram {
+  color: var(--blue);
+}
+.mf-js-history time,
+.mf-js-history footer,
+.mf-js-history small {
+  color: var(--muted);
+  font: 10px var(--mono);
+}
+.mf-js-history time {
+  margin-left: auto;
+}
+.mf-js-history time[data-picked='true'] {
+  color: var(--teal);
+}
+.mf-js-history footer {
+  grid-column: 2;
+  position: relative;
+  height: 12px;
+  justify-content: space-between;
+  margin-top: 4px;
+}
+.mf-js-history footer span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.mf-js-history footer span:nth-child(2) {
+  left: 50%;
+}
+.mf-js-history footer span:last-child {
+  left: 100%;
+}
+.mf-jh-tracks {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) minmax(63px, max-content);
+  align-items: stretch;
+  column-gap: 9px;
+}
+.mf-jh-tracks > div span,
+.mf-jh-tracks output {
+  display: block;
+  height: var(--row);
+  line-height: var(--row);
+  font-weight: 550;
+}
+.mf-jh-tracks output {
+  text-align: right;
+  font: 10.5px/var(--row) var(--mono);
+  white-space: nowrap;
+}
+.mf-jh-tracks button {
+  display: block;
+  position: relative;
+  width: 100%;
+  cursor: crosshair;
+  color: var(--muted);
+  border-radius: 3px;
+  background: repeating-linear-gradient(90deg, var(--signal-line) 0 1px, transparent 1px 25%);
+}
+.mf-jh-tracks button:hover:not(:disabled) {
+  background-color: var(--hover);
+}
+.mf-jh-tracks svg {
+  display: block;
+  overflow: visible;
+  width: 100%;
+  height: var(--row);
+  background: linear-gradient(var(--signal-line), var(--signal-line)) center / 100% 1px no-repeat;
+}
+.mf-jh-tracks i {
+  position: absolute;
+  width: 1px;
+  inset: 0 auto;
+  background: var(--secondary);
+  opacity: 0.7;
+}
+@container (max-width:540px) or (max-height:400px) {
+  .mf-js-history {
+    --row: 21px;
+    font-size: 10px;
+    left: 9px;
+    bottom: 9px;
+    padding: 4px 7px;
+    width: min(224px, 100cqw - 161px);
+  }
+  .mf-js-history header,
+  .mf-js-history footer {
+    margin: 0;
+  }
+  .mf-jh-tracks output {
+    font-size: 10px;
+  }
+  .mf-jh-tracks {
+    column-gap: 6px;
+  }
+  .mf-js-history header svg {
+    display: none;
+  }
+  .mf-js-history header {
+    gap: 3px;
+  }
+}
+@container (max-width:373px) {
+  .mf-js-history small,
+  .mf-js-history footer span:nth-child(2) {
+    display: none;
+  }
+}
+@container (max-width:345px) or (max-height:215px) {
+  .mf-js-history {
+    display: none;
+  }
+}

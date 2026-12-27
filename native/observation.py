@@ -9,9 +9,9 @@ import re as _obs_re
 # launcher process count, or a global batch from microbatch and world size.
 _OBS_OPTIONS = {
     name: field for field, names in {
-        "layers": "num-layers num-hidden-layers n-layer n-layers",
-        "hidden": "hidden-size d-model n-embd model-dim",
-        "heads": "num-attention-heads num-heads n-head n-heads attention-heads",
+        "layers": "num-layers num-hidden-layers n-layer n-layers num-transformer-layers",
+        "hidden": "hidden-size d-model n-embd model-dim transformer-hidden-size",
+        "heads": "num-attention-heads num-heads n-head n-heads attention-heads transformer-num-attention-heads",
         "experts": "num-experts num-local-experts n-routed-experts moe-num-experts num-moe-experts",
         "seq": "seq-length sequence-length seq-len seqlen max-seq-length max-seq-len max-seqlen "
                "max-sequence-length model-max-length block-size cutoff-len training.seq-len",
@@ -31,7 +31,7 @@ _OBS_OPTIONS = {
 }
 _OBS_FAMILIES = (
     ("Llama", r"(?:meta[-_]?)?llama"), ("Qwen", r"qwen"), ("Mixtral", r"mixtral"),
-    ("Mistral", r"mistral"), ("GPT", r"gpt"), ("BERT", r"bert"), ("DeepSeek", r"deepseek"),
+    ("Mistral", r"mistral"), ("GPT", r"gpt(?:neo(?:x)?|j)?"), ("BERT", r"bert"), ("DeepSeek", r"deepseek(?:v[23])?"),
     ("T5", r"(?:flan[-_])?t5"), ("Gemma", r"gemma"), ("Falcon", r"falcon"),
     ("Baichuan", r"baichuan"), ("Bloom", r"bloomz?"), ("GLM", r"(?:chat)?glm"),
     ("OPT", r"opt"), ("ViT", r"vit"), ("ResNet", r"resnet"),
@@ -46,6 +46,10 @@ _OBS_LAUNCH = {
     "run_summarization": "Transformers", "run_translation": "Transformers",
     "run_clm_no_trainer": "Transformers", "run_mlm_no_trainer": "Transformers",
     "run_glue_no_trainer": "Transformers", "run_qa": "Transformers", "run_ner": "Transformers",
+    "run_ner_no_trainer": "Transformers", "run_qa_no_trainer": "Transformers",
+    "run_summarization_no_trainer": "Transformers", "run_translation_no_trainer": "Transformers",
+    "run_image_classification": "Transformers", "run_image_classification_no_trainer": "Transformers",
+    "run_swag": "Transformers", "run_swag_no_trainer": "Transformers",
     "uniap": "UniAP", "train_uniap": "UniAP", "uniap_train": "UniAP",
 }
 _OBS_PRETRAIN = {"pretrain_gpt": "GPT", "pretrain_bert": "BERT", "pretrain_t5": "T5"}
@@ -61,7 +65,9 @@ def _obs_family(value):
     if not _obs_re.fullmatch(r"[a-z0-9._-]{1,192}|stable diffusion", leaf):
         return None
     for name, stem in _OBS_FAMILIES:
-        if _obs_re.match(stem + r"(?=$|[0-9._-]|(?:forcausallm|formaskedlm|model)$)", leaf):
+        if _obs_re.match(stem + r"(?=$|[0-9._-]|(?:model|for(?:causallm|maskedlm|sequenceclassification|"
+                                  r"tokenclassification|conditionalgeneration|imageclassification|"
+                                  r"pretraining|questionanswering))$)", leaf):
             return name
 
 
@@ -128,6 +134,7 @@ def observation_args(data, config=None):
         launcher = "Megatron"
     if launcher:
         result["launcher"] = launcher
+    deepspeed = disabled = False
     for i in range(start, len(args)):
         arg = args[i]
         if arg == "--":
@@ -138,9 +145,16 @@ def observation_args(data, config=None):
         key = key.replace("_", "-")
         if not sep:
             val = args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else ""
-        if key == "deepspeed" and (val or not sep) and val.lower() not in ("false", "0", "none"):
-            result.setdefault("launcher", "DeepSpeed")
+        if key == "deepspeed":
+            if val.lower() in ("false", "0", "none") or (sep and not val):
+                disabled = True
+            else:
+                deepspeed = True
+        if key == "deepspeed-config" and val.lower().endswith(".json"):
+            deepspeed = True
         field = _OBS_OPTIONS.get(key) or _OBS_DISTRIBUTED.get(key)
+        if not field and key.count(".") == 1 and key.startswith(("model.", "model-config.")):
+            field = _OBS_OPTIONS.get(key.split(".", 1)[1])
         if not field or field in blocked:
             continue
         value = _obs_arg_value(field, val)
@@ -153,6 +167,8 @@ def observation_args(data, config=None):
             result.pop(field, None)
         else:
             result[field] = value
+    if deepspeed and not disabled:
+        result.setdefault("launcher", "DeepSpeed")
     if not (2 <= result.get("world", 0) and 0 <= result.get("rank", -1) < result["world"]):
         for key in ("rank", "world", "runId"):
             result.pop(key, None)
@@ -195,6 +211,19 @@ _OBS_HEADER = _obs_re.compile(
     r"(?:(\[)\s*)?" + _OBS_STEP_NAME + r"(?:\s*[:=]\s*|\s+|(?=\[))"
     r"(?:(\[)\s*)?(?P<step>[0-9]{1,16})(?:\s*(?:/|of)\s*(?P<total>[0-9]{1,16}))?"
     r"(?(2)\s*\])(?(1)\s*\])(?=$|[ \t,;|]|:\s)", _obs_re.I)
+_OBS_LOGGER = _obs_re.compile(
+    r"(?:megatron(?:\.training(?:\.training)?)?|deepspeed(?:\.runtime\.engine)?|transformers\.trainer)"
+    r"\s*[:|-]\s*", _obs_re.I)
+_OBS_DS_TIMER = _obs_re.compile(
+    r"epoch\s*=\s*[0-9]{1,8}\s*/\s*micro_step\s*=\s*[0-9]{1,16}\s*/\s*(?=global_step\s*=)", _obs_re.I)
+_OBS_DS_REPORT = _obs_re.compile(r"steps\s*=\s*[0-9]{1,16}\s*,\s*skipped\s*=\s*[0-9]{1,16}\s*,", _obs_re.I)
+_OBS_TQDM = _obs_re.compile(
+    r"(?:(?P<label>(?:global[ _-])?steps?)\s*:\s*)?"
+    r"(?P<percent>[0-9]{1,3})%\|[0-9# .=>\u2580-\u259f]{1,512}\|\s*"
+    r"(?P<step>[0-9]{1,16})\s*/\s*(?P<total>[0-9]{1,16})\s+"
+    r"\[(?:[0-9]{1,5}:){1,2}[0-5][0-9](?:<(?:[0-9]{1,5}:){1,2}[0-5][0-9])?,\s*"
+    r"[0-9]{1,8}(?:\.[0-9]{1,6})?\s*(?P<unit>(?:steps?|it)/s|s/(?:steps?|it))"
+    r"(?:,\s*(?P<postfix>[^][]+))?\]\s*(?P<metrics>\{.*\})?", _obs_re.I)
 _OBS_METRIC = _obs_re.compile(
     r"(loss|(?:lm|train|training)[ _/-]loss|lr|learning[ _-]rate|total(?:[ _-](?:steps|iters|iterations))?"
     r"|max[ _-]steps|train[ _-]iters|train/(?:lm_loss|lr|learning_rate|max_steps|total_steps))"
@@ -211,7 +240,8 @@ _OBS_PHASES = {
     "forward": "forward", "backward": "backward", "optimizer": "optimizer", "optimizer_step": "optimizer",
 }
 _OBS_ANOTHER = _obs_re.compile(
-    r"(?<![a-z0-9])(?:step|current[ _-]steps|(?<!time per )iteration|iter)(?=\s*[:=\[]|\s+[0-9])", _obs_re.I)
+    r"(?<![a-z0-9])(?:step|current[ _-]steps|(?<!time per )iteration|iter|(?<!total[ _-])(?<!max[ _-])steps)"
+    r"(?=\s*[:=\[]|\s+[0-9])", _obs_re.I)
 _OBS_EVAL = _obs_re.compile(
     r"(?<![a-z0-9])(?:eval(?:uat(?:e[ds]?|ion|ing))?|valid(?:at(?:e[ds]?|ion|ing))?|val|dev|test(?:ing)?)"
     r"(?:loss|metrics|step|accuracy|ppl)?(?![a-z0-9])|验证|评估|测试", _obs_re.I)
@@ -222,10 +252,18 @@ def _obs_put(row, key, token):
     if key == "event" and token in ('"moe_dispatch"', "'moe_dispatch'"):
         row["_dispatch"] = True
         return True
-    if key in ("rank", "global_rank"):
+    if key in ("rank", "global_rank", "local_rank"):
         # Private disambiguation only. A log cannot establish PID identity.
         rank = int(token) if _obs_re.fullmatch(r"[0-9]{1,5}", token) else -1
-        row["_rank"] = rank if "_rank" not in row and rank < 65536 else -1
+        field = "_" + key
+        row[field] = rank if field not in row and rank < 65536 else -1
+        return True
+    if key == "peer_rank":
+        row["_peer"] = True
+        return True
+    if key == "world_size":
+        size = int(token) if _obs_re.fullmatch(r"[0-9]{1,5}", token) else -1
+        row["_world"] = size if "_world" not in row and 2 <= size <= 65536 else -1
         return True
     if "rank" in key:
         # A local rank or an unrecognised rank alias cannot bind a phase to
@@ -278,6 +316,38 @@ def _obs_dict(text):
     return {}
 
 
+def _obs_inline_metrics(row, text):
+    """One step label and one flat training dictionary on the same line."""
+    metrics = _obs_dict(text)
+    if ("loss" not in metrics or not metrics.keys() <= {"loss", "lr", "total"}
+            or metrics.keys() & row.keys()):
+        return {}
+    row.update(metrics)
+    return row
+
+
+def _obs_progress(text):
+    # Progress can count examples, tokens or batches. Require an explicit
+    # step label/unit and metrics in the same rendering, never adjacent lines.
+    match = _OBS_TQDM.fullmatch(text)
+    if not match or (not match["label"] and "step" not in match["unit"].lower()):
+        return {}
+    row = {}
+    if not _obs_put(row, "step", match["step"]) or not _obs_put(row, "total", match["total"]):
+        return {}
+    # Compare with the nearest integer percentage, including half-way ties.
+    if (not row["total"] or row["step"] > row["total"]
+            or 2 * abs(int(match["percent"]) * row["total"] - 100 * row["step"]) > row["total"]):
+        return {}
+    if match["metrics"] and not match["postfix"]:
+        return _obs_inline_metrics(row, match["metrics"])
+    if match["postfix"] and not match["metrics"]:
+        result = _obs_text("step %s/%s | " % (match["step"], match["total"]) + match["postfix"])
+        if "loss" in result and result.keys() <= {"step", "total", "loss", "lr"}:
+            return result
+    return {}
+
+
 def _obs_parts(tail):
     # Commas inside lists and parentheses are not metric boundaries. Keep
     # DeepSpeed's moment tuples intact and reject malformed or nested fields.
@@ -302,6 +372,13 @@ def _obs_parts(tail):
 
 
 def _obs_text(text):
+    # The DeepSpeed timer names both counters. Its micro-step is not the
+    # training step. A bare "steps=N" may be a requested total instead.
+    timer = _OBS_DS_TIMER.match(text)
+    if timer:
+        text = text[timer.end():]
+    elif _OBS_DS_REPORT.match(text):
+        text = "step" + text[5:]
     header = _OBS_HEADER.match(text)
     if not header:
         return {}
@@ -310,6 +387,11 @@ def _obs_text(text):
             header["total"] and not _obs_put(row, "total", header["total"])):
         return {}
     tail = text[header.end():]
+    metrics = tail.lstrip()
+    if metrics.startswith((":", "|", ",")):
+        metrics = metrics[1:].lstrip()
+    if metrics.startswith("{"):
+        return _obs_inline_metrics(row, metrics)
     if "rank" in tail.lower():
         row["_rank"] = -1
     if tail.startswith(":"):
@@ -345,7 +427,7 @@ def _obs_text(text):
 _OBS_CONFIG_START = _obs_re.compile(
     br"^[ \t]*(?:\[[^]\n]{1,128}\][ \t]*){0,4}"
     br"(?:(?:[0-9-]{10}[ T][0-9:,.]{8,16}[ \t]+>>[ \t]*)?"
-    br"model[ _-]config(?:[ \t]+[a-z0-9_]{1,128}config)?[ \t]*[:=]?[ \t]*(?=\{)"
+    br"model[ _-]config(?:[ \t]+[a-z0-9_]{1,128}config)?(?:[ \t]*[:=])?[ \t]*(?=\{)"
     br"|-{3,}[ \t]+arguments[ \t]+-{3,}[ \t]*\r?$)", _obs_re.M | _obs_re.I)
 _OBS_CONFIG_END = _obs_re.compile(br"^[ \t]*-{3,}[ \t]+end of arguments[ \t]+-{3,}[ \t]*\r?$",
                                   _obs_re.M | _obs_re.I)
@@ -386,7 +468,10 @@ def _obs_log_config(data):
         return {}
     config = {}
     for key, token in pairs:
-        field = _OBS_OPTIONS.get(key.replace("_", "-"))
+        if key == "architectures" and isinstance(token, list) and len(token) == 1 and isinstance(token[0], str):
+            field, token = "family", token[0]
+        else:
+            field = _OBS_OPTIONS.get(key.replace("_", "-"))
         if not field or type(token) not in (int, str):
             continue
         value = _obs_arg_value(field, str(token))
@@ -427,19 +512,46 @@ def _obs_dispatch(text, rank, world):
 
 
 _OBS_RANK_PREFIX = _obs_re.compile(
-    r"\[\s*(?:global[ _-]?)?rank\s*[:=_]?\s*([0-9]{1,5})\s*\]|(?:^|\s)rank\s*([0-9]{1,5})\s*[:|]", _obs_re.I)
+    r"\[\s*(?:global[ _-]?)?rank(?:\s*[:=_])?\s*([0-9]{1,5})\s*\]"
+    r"|\[(?P<other>[^\[\]]{1,128})\]|(?:^|\s)rank\s*([0-9]{1,5})\s*[:|]", _obs_re.I)
 
 
-def _obs_phase_matches(prefix, record_rank, rank):
-    if record_rank is not None and record_rank != rank:
-        return False
-    if "rank" not in prefix.lower():
-        return True
-    # Remove only exact, matching global labels. Other spellings (including
-    # local_rank) are ambiguous, even if their numeric part happens to agree.
-    def matched(m):
-        return "" if int(m[1] or m[2]) == rank else m[0]
-    return "rank" not in _OBS_RANK_PREFIX.sub(matched, prefix).lower()
+def _obs_step_scope(prefix, row, rank, world, dispatch):
+    # No label and an ambiguous label are distinct for phase visibility.
+    # Neither can establish attribution for cross-worker comparisons.
+    record_rank = row.pop("_rank", None)
+    explicit = row.pop("_global_rank", None)
+    local = row.pop("_local_rank", None)
+    peer = row.pop("_peer", False)
+    size = row.pop("_world", world)
+    limit = 65536 if world is None else world
+    if type(limit) is not int or not 2 <= limit <= 65536 or size != world or (peer and not dispatch):
+        return "unknown"
+    if explicit is not None:
+        if record_rank is not None:
+            return "unknown"
+        record_rank = explicit
+    if local is not None and (explicit is None or not 0 <= local < limit):
+        return "unknown"
+    if record_rank is None and "rank" not in prefix.lower():
+        return None
+    if type(rank) is not int or not 0 <= rank < limit:
+        return "unknown"
+    labels = set()
+    if record_rank is not None:
+        labels.add(record_rank)
+
+    def collect(m):
+        # Consume every bracketed label whole, even if it contains text
+        # such as "[local rank 0: node 1]" resembling an unbracketed rank.
+        if m["other"] is not None:
+            return m[0]
+        labels.add(int(m[1] or m[3]))
+        return ""
+    rest = _OBS_RANK_PREFIX.sub(collect, prefix)
+    if "rank" in rest.lower() or len(labels) != 1 or not 0 <= next(iter(labels)) < limit:
+        return "unknown"
+    return "matched" if rank in labels else "mismatch"
 
 
 def observation_log(data, rank=None, world=None):
@@ -449,7 +561,7 @@ def observation_log(data, rank=None, world=None):
     lines = data.split(b"\n")
     for index in range(len(lines) - 2, -1, -1):
         raw = lines[index]
-        if not raw or len(raw) > 4096:
+        if not 6 <= len(raw) <= 4096:
             continue
         try:
             source = raw.decode("utf-8").rstrip("\r")
@@ -459,23 +571,37 @@ def observation_log(data, rank=None, world=None):
         text = _obs_re.sub(r"\x1b\[[0-9;]{0,32}m", "", text)
         if _obs_re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]", text) or _OBS_EVAL.search(text):
             continue
-        prefix = _OBS_PREFIX.match(text)
-        if _OBS_ANOTHER.search(prefix[0]):
+        prefix = _OBS_PREFIX.match(text)[0]
+        text = text[len(prefix):].strip()
+        logger = _OBS_LOGGER.match(text)
+        if logger:
+            text = text[logger.end():]
+            extra = _OBS_PREFIX.match(text)[0]
+            prefix += logger[0] + extra
+            text = text[len(extra):].strip()
+        if _OBS_ANOTHER.search(prefix):
             continue
-        text = text[prefix.end():].strip()
-        row = _obs_dict(text) if text.startswith("{") else _obs_text(text)
+        if text.startswith("{"):
+            row = _obs_dict(text)
+        elif "%|" in text:
+            row = _obs_progress(text)
+        else:
+            row = _obs_text(text)
         if "step" in row and ("total" not in row or row["total"] >= max(1, row["step"])):
             # A shared log may report another rank's step. Do not light a
             # worker's layer when it conflicts with the explicit global rank.
-            record_rank = row.pop("_rank", None)
-            if row.pop("_dispatch", False):
+            dispatch = row.pop("_dispatch", False)
+            scope = _obs_step_scope(prefix, row, rank, world, dispatch)
+            if scope in ("matched", "mismatch"):
+                row["stepScope"] = scope
+            if dispatch:
                 # Only the entire JSON line, never a terminal redraw or a
                 # prefixed fragment from a combined multi-rank log.
                 route = _obs_dispatch(text, rank, world) if source.strip(" \t") == text else None
                 if route is not None:
                     row["route"] = route
                 row.pop("phase", None)
-            elif not row.get("phase") or not _obs_phase_matches(prefix[0], record_rank, rank):
+            elif not row.get("phase") or scope in ("mismatch", "unknown"):
                 row.pop("phase", None)
             if row.get("phase") not in ("forward", "backward") or row.get("activeLayer") is None:
                 row.pop("activeLayer", None)

@@ -60,7 +60,7 @@ function modelLabel(job: Job, z: boolean) {
 
 function progress(job: Job) {
   const o = privateFields(job)
-  if (o?.step == null) return ''
+  if (o?.step == null || o.stepScope === 'mismatch') return ''
   return (
     'Step ' +
     o.step +
@@ -149,7 +149,7 @@ function processRows(
     if (scope === 'job' && !job) return false
     if (scope === 'active' && (job?.observation.sm ?? 0) <= 0) return false
     if (scope === 'model' && !o?.family && !o?.layers) return false
-    if (scope === 'step' && o?.step == null) return false
+    if (scope === 'step' && (o?.step == null || o.stepScope === 'mismatch')) return false
     if (scope === 'multi' && !multi.has(incarnation(p))) return false
     if (!terms.length) return true
     const key = [
@@ -168,7 +168,7 @@ function processRows(
       .join(' ')
       .toLowerCase()
     return terms.every((t) => {
-      if (t.startsWith('step ')) return t === 'step ' + o?.step
+      if (t.startsWith('step ')) return o?.stepScope !== 'mismatch' && t === 'step ' + o?.step
       if (t.startsWith('pid ')) return t === 'pid ' + p.pid
       if (/^[gn]pu /.test(t)) return !!job && t === deviceName(job.gpu).toLowerCase()
       return key.includes(t)
@@ -445,7 +445,7 @@ export default function Processes({
                     'sm',
                     'SM',
                     z ? '按进程 SM 活动排序' : 'Sort by process SM activity',
-                    z ? 'nvidia-smi pmon 实测，点击排序' : 'Measured by nvidia-smi pmon. Click to sort',
+                    z ? '进程 SM 实测，点击排序' : 'Measured process SM activity. Click to sort',
                   )}
                   {sortHeader(
                     'cpu',
@@ -525,7 +525,14 @@ export default function Processes({
                     <td>{display(p.memory, 1)}</td>
                     {observed && (
                       <>
-                        <td className="vp-sm" title={o?.smAt ? 'pmon · ' + clock(o.smAt) : undefined}>
+                        <td
+                          className="vp-sm"
+                          title={
+                            o?.smAt
+                              ? (o.smSource === 'nvml' ? 'NVML' : 'pmon') + ' · ' + clock(o.smAt)
+                              : undefined
+                          }
+                        >
                           {percent(o?.sm)}
                           {o?.sm != null && (
                             <div className="vp-fill">

@@ -294,6 +294,44 @@ print(json.dumps([row(i) for i in range(12)]))
   assert.match(await $('.jt-evidence').innerText(), /其他账号/)
   assert.equal(await $('.jt-log, .jt-sm .jt-point, .mf-job-scene[data-layers]').count(), 0)
   assert.equal(await $('.mf-js-process strong').innerText(), '—')
+  // One process has an independent driver sample on a shared device. The
+  // other has no SM reading. No readings from the previous PID incarnation.
+  assert.equal(await $('.mf-jh-tracks .mf-jh-vram circle').count(), 1)
+  assert.equal(await $('.mf-jh-tracks .mf-jh-sm circle').count(), 0)
+  for (const i of [50, 51]) {
+    const shared = frame(i, true)
+    const base = shared.sample.processes[0]
+    shared.sample.processes.push({
+      ...base,
+      pid: 43,
+      memory: 810 + i,
+      framework: null,
+      observation: {
+        scope: 'other',
+        started: 61,
+        sm: i - 50,
+        smSource: 'nvml',
+        smAt: shared.sample.remoteTs - 200,
+      },
+    })
+    await send(shared)
+  }
+  await $('.jt-peer-list button[data-pid="43"]').click()
+  await $('.jt-peer-list button[data-pid="43"][aria-current="true"]').waitFor()
+  assert.equal(await $('.jt-peer-list button').count(), 2)
+  assert.match(await $('.jt-meta').innerText(), /NVML/)
+  assert.deepEqual(await $('.mf-jh-tracks output').allTextContents(), ['1%', '861 MiB'])
+  assert.equal(await $('.mf-jh-tracks .mf-jh-sm circle').count(), 2)
+  await shot('shared-device')
+  const seekHistory = $('.mf-jh-tracks button')
+  await seekHistory.press('Home')
+  assert.deepEqual(await $('.mf-jh-tracks output').allTextContents(), ['0%', '860 MiB'])
+  await seekHistory.press('Enter')
+  await page.waitForFunction(() => document.querySelector('.mf-js-process strong')?.textContent === '0%')
+  assert.equal(await $('.mf-js-device strong').innerText(), '91%')
+  await $('.live-button').click()
+  await $('.jt-peer-list button[data-pid="42"]').click()
+  assert.equal(await $('.mf-js-process strong').innerText(), '—')
   await $('.jt-board').click()
   await $('.job-shortcut').click()
   await $('.jt-root').waitFor()
@@ -312,6 +350,7 @@ def group(rank, phase):
     cmd = ('python train.py --run-id=experiment-20261227 --rank=%d --world-size=2 --tp=2' % rank)
     cfg = 'Model config Qwen2Config {"model_type":"qwen2","num_hidden_layers":32,"num_attention_heads":24}\n'
     line = '[rank%d]: step=98/220 | phase=%s | layer_idx=21 | loss=2.71\n' % (rank,phase)
+    if rank == 1: line = line.replace('step=98/', 'step=94/')
     if phase == 'route':
         line = json.dumps(dict(step=98, event='moe_dispatch', rank=rank, expert_id=5, peer_rank=1, tokens=64)) + '\n'
     log = api['observation_log']((cfg + line).encode(), rank, 2)
@@ -332,7 +371,7 @@ print(json.dumps([group(0,'forward'),group(0,'backward'),group(1,'forward'),grou
     const v = frame(47)
     const s = v.sample
     s.host = i === 2 ? peer : host
-    s.ts = s.remoteTs = end + 3000 + (i === 3 ? 2000 : i ? 1000 : 0)
+    s.ts = s.remoteTs = end + 5000 + (i === 3 ? 2000 : i ? 1000 : 0)
     s.processes[0].pid = 74 + (i === 2 ? 1 : 0)
     s.processes[0].observation = {
       ...jobs[i],
@@ -350,6 +389,9 @@ print(json.dumps([group(0,'forward'),group(0,'backward'),group(1,'forward'),grou
   await $('.overview section').filter({ hasText: host }).locator('header button').first().click()
   await $('.jg-group[data-state="joined"]').waitFor()
   assert.equal(await $('.jg-member').count(), 2)
+  assert.match(await $('.jg-progress').innerText(), /2\/2/)
+  assert.match(await $('.jg-spread').innerText(), /步差 4/)
+  assert.match(await $('.jg-member[data-rank="1"] .jg-step').innerText(), /Δ -4/)
   assert.equal(await $('.jt-events button').count(), 2)
   await $('.mf-job-scene[data-recorded-sheet="10"][data-stage="backward"]').waitFor()
   await $('.mf-js-event').click()

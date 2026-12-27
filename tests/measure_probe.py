@@ -27,11 +27,11 @@ def local(args, **kwargs):
     command[5] += """
 import json, select, time
 assert source.startswith(b'\\nimport atexit') and b'MF_JOB_HINTS=False' in source
-assert b'owner_observation' in source
+assert b'owner_observation' in source and b'def _nvml_driver()' in source
 exec(source[:header_size])
 for i in range(3):
-    print('MF1 ' + json.dumps(dict(ts=1000*(i+1), gpus=[{}], processes=[
-        dict(name='private-name',observation=dict(scope='other',sm=0)),
+    print('MF1 ' + json.dumps(dict(ts=1000*(i+1), source=('NVML driver' if i else 'nvidia-smi'), gpus=[{}], processes=[
+        dict(name='private-name',observation=dict(scope='other',sm=0,smSource='nvml' if i else None)),
         dict(observation=dict(scope='owner',step=0,rank=0))
     ])),flush=True)
 select.select([sys.stdin],[],[],3)
@@ -44,5 +44,7 @@ with patch.object(subprocess, 'Popen', local), contextlib.redirect_stdout(io.Str
 assert not captured.getvalue()
 assert all(type(v) in (float, int) for v in data.values())
 assert data['smFrames'] == 3 and data['ownerLanes'] == data['stepLanes'] == data['rankLanes'] == 1
+assert data['driverFrames'] == data['driverSmFrames'] == 2 and data['cliInventoryFrames'] == 1
+assert data['processLanes'] == 2 and data['smLanes'] == 1
 assert data['frames'] == 3 and data['devices'] == 1 and data['intervalMedianMs'] == 1000
 print('PASS · bounded read-only probe bootstrap, summary and cleanup using a local substitute')

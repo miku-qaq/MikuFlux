@@ -19,16 +19,31 @@ export type Dispatch = NonNullable<Observation['route']> & {
   target?: RankLane
 }
 
+interface FileStep {
+  step: number
+  age: number
+  total?: number
+}
+
+export type WorkerStep =
+  | { state: 'missing' | 'mismatch' | 'conflict' }
+  | (FileStep & { state: 'current' | 'stale' | 'unverified'; delta?: number })
+
+export interface RankProgress {
+  workers: Map<number, { devices: number; reading: WorkerStep }>
+  current: number
+  totalConflict: boolean
+  spread?: number
+}
+
 type Group = Rank & { dispatch?: Dispatch } & (
-    { state: 'unlinked' | 'conflict' } | { state: 'joined'; members: RankLane[]; seen: number; hosts: number }
+    | { state: 'unlinked' | 'conflict' }
+    | { state: 'joined'; members: RankLane[]; seen: number; hosts: number; progress: RankProgress }
   )
 
-// One reported record, including a possible explicit zero. The output file
-// may be buffered or unchanged across polls, so it never defines a rate.
-function latestDispatch(o: Observation, chosen: Rank, remote?: number): Dispatch | undefined {
-  const { route, step, logAt } = o
+function fileStep(o: Observation, remote?: number): FileStep | undefined {
+  const { step, logAt, total } = o
   if (
-    !route ||
     o.output !== 'file' ||
     step == null ||
     !Number.isSafeInteger(step) ||
@@ -37,9 +52,74 @@ function latestDispatch(o: Observation, chosen: Rank, remote?: number): Dispatch
     !Number.isSafeInteger(logAt) ||
     logAt < 1 ||
     remote == null ||
-    logAt > remote
+    !Number.isSafeInteger(remote) ||
+    logAt > remote ||
+    (total != null && (!Number.isSafeInteger(total) || total < Math.max(1, step)))
   )
     return
+  return { step, age: remote - logAt, total }
+}
+
+function workerStep({ sample, job }: RankLane): WorkerStep {
+  const o = job.observation
+  const log = fileStep(o, sample.remoteTs)
+  if (!log) return { state: 'missing' }
+  if (o.stepScope === 'mismatch') return { state: 'mismatch' }
+  if (o.stepScope !== 'matched') return { ...log, state: 'unverified' }
+  return { ...log, state: log.age >= 60_000 ? 'stale' : 'current' }
+}
+
+// A process can own multiple GPUs. Only compare one unambiguous, explicitly
+// rank-tagged update per worker. No interpolated progress or cross-host clock.
+function rankProgress(members: RankLane[]): RankProgress {
+  const workers: RankProgress['workers'] = new Map()
+  for (const member of members) {
+    const reading = workerStep(member)
+    const worker = workers.get(member.rank)
+    if (!worker) {
+      workers.set(member.rank, { devices: 1, reading })
+      continue
+    }
+    worker.devices++
+    const prior = worker.reading
+    if (
+      reading.state !== prior.state ||
+      ('step' in reading &&
+        'step' in prior &&
+        (reading.step !== prior.step || reading.total !== prior.total || reading.age !== prior.age))
+    ) {
+      worker.reading = { state: 'conflict' }
+    }
+  }
+  let current = 0,
+    low = Infinity,
+    high = 0,
+    total: number | undefined
+  let totalConflict = false
+  for (const { reading } of workers.values()) {
+    if (reading.state !== 'current') continue
+    current++
+    low = Math.min(low, reading.step)
+    high = Math.max(high, reading.step)
+    if (reading.total != null) {
+      if (total != null && total !== reading.total) totalConflict = true
+      total = reading.total
+    }
+  }
+  if (total != null && high > total) totalConflict = true
+  if (current < 2 || totalConflict) return { workers, current, totalConflict }
+  for (const { reading } of workers.values()) {
+    if (reading.state === 'current') reading.delta = reading.step - high
+  }
+  return { workers, current, totalConflict, spread: high - low }
+}
+
+// One reported record, including a possible explicit zero. The output file
+// may be buffered or unchanged across polls, so it never defines a rate.
+function latestDispatch(o: Observation, chosen: Rank, remote?: number): Dispatch | undefined {
+  const { route } = o
+  const record = fileStep(o, remote)
+  if (!route || !record || o.stepScope === 'mismatch') return
   const { expert, peer, tokens } = route
   if (
     !Number.isSafeInteger(peer) ||
@@ -53,7 +133,7 @@ function latestDispatch(o: Observation, chosen: Rank, remote?: number): Dispatch
     tokens > 2147483647
   )
     return
-  return { source: chosen.rank, step, expert, peer, tokens }
+  return { source: chosen.rank, step: record.step, expert, peer, tokens }
 }
 
 function rankOf(o: Observation): Rank | undefined {
@@ -167,5 +247,13 @@ export function groupAt(sample: Sample, job: Job, peers: Sample[]): Group | unde
     const targets = members.filter((m) => m.rank === dispatch.peer)
     if (targets.length === 1) dispatch.target = targets[0]
   }
-  return { ...chosen, dispatch, state: 'joined', members, seen: workers.size, hosts: hosts.size }
+  return {
+    ...chosen,
+    dispatch,
+    state: 'joined',
+    members,
+    seen: workers.size,
+    hosts: hosts.size,
+    progress: rankProgress(members),
+  }
 }

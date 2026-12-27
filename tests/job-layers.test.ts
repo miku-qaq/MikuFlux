@@ -53,6 +53,7 @@ test('Only explicit log evidence can mark a layer, even on an uneven stack', () 
   assert.equal(recordedEvent({ ...logged, logAt: undefined }), undefined)
   assert.equal(recordedEvent({ ...logged, step: undefined }), undefined)
   assert.equal(recordedEvent({ ...logged, phase: undefined }), undefined)
+  assert.equal(recordedEvent({ ...logged, stepScope: 'mismatch' }), undefined)
   assert.deepEqual(recordedEvent({ ...logged, phase: 'optimizer' }), {
     ordinal: undefined,
     stage: 'optimizer',

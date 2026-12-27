@@ -22,7 +22,7 @@ private func sample(_ ts: Int, host: String = "a", source: String = "NVML") -> R
      "processes": [
         ["gpu": 0, "pid": 42, "user": "tester", "name": "train", "memory": 100,
          "command": "/usr/bin/train --parameter " + secret,
-         "observation": ["started": 123, "scope": "owner", "layers":32, "sm":0, "smAt":ts, "log":secret] as Row] as Row,
+         "observation": ["started": 123, "scope": "owner", "layers":32, "sm":0, "smAt":ts, "smSource":"nvml", "log":secret] as Row] as Row,
         ["gpu": 0, "pid": 43, "user": "tester", "name": "worker", "memory": NSNull(),
          "command": "/usr/bin/worker " + secret,
          "observation": ["started": 124, "scope": "other", "family":"GPT", "layers":12, "args":secret] as Row] as Row
@@ -67,7 +67,7 @@ private func privacy(_ file: URL) throws {
     for i in fixtures.indices {
         var observed = fixtures[i]["observation"] as! Row
         observed.merge(["rank": 0, "world": 8, "runId": "00112233445566778899aabb", "phase": "backward",
-                        "step": 22, "logAt": epoch, "output": "file", "config": true, "activeLayer": 0] as Row) { _, v in v }
+                        "step": 22, "stepScope": "matched", "logAt": epoch, "output": "file", "config": true, "activeLayer": 0] as Row) { _, v in v }
         fixtures[i]["observation"] = observed
     }
     original["processes"] = fixtures
@@ -102,11 +102,14 @@ private func privacy(_ file: URL) throws {
     try check(processes.count == 2 && processes.allSatisfy { $0["command"] is NSNull }, "Command redaction")
     let savedJob=processes[0]["observation"] as? Row
     let foreign=processes[1]["observation"] as? Row
+    try check(savedJob?["smSource"] as? String == "nvml", "Missing device activity source")
     try check(savedJob?["layers"] as? Int == 32 && savedJob?["sm"] as? Int == 0, "Missing observed data")
     try check(savedJob?["runId"] as? String == "00112233445566778899aabb" && savedJob?["rank"] as? Int == 0 &&
               savedJob?["config"] as? Bool == true && savedJob?["activeLayer"] as? Int == 0 &&
               savedJob?["phase"] as? String == "backward", "Missing distributed job or logged phase")
     try check(foreign?["runId"] == nil && foreign?["phase"] == nil, "Foreign distributed identity persisted")
+    try check(savedJob?["stepScope"] as? String == "matched" && foreign?["stepScope"] == nil,
+              "Step attribution persisted without its owning rank")
     try check(foreign?["started"] as? Int == 124 && foreign?["layers"] == nil && foreign?["family"] == nil,
               "Foreign model data persisted")
     try check(processes[0]["pid"] as? Int == 42 && processes[0]["memory"] as? Int == 100, "Process metadata lost")

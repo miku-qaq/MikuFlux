@@ -89,6 +89,31 @@ test('Step and pmon samples are deduplicated and a log restart starts a new loss
   )
 })
 
+test('A different rank in a shared log cannot reset history or supply this worker’s loss or phase', () => {
+  const first = frame(1000, { step: 12, stepScope: 'matched', logAt: 990, loss: 2 })
+  const other = frame(2000, {
+    step: 1,
+    stepScope: 'mismatch',
+    logAt: 1990,
+    loss: 20,
+    phase: 'forward',
+    sm: 15,
+  })
+  const last = frame(3000, { step: 13, stepScope: 'matched', logAt: 2900, loss: 1 })
+  const points = recentJob([first, other], last, jobsAt(last)[0])
+  assert.deepEqual(
+    points.map((p) => p.loss),
+    [2, undefined, 1],
+  )
+  assert.deepEqual(
+    points.map((p) => p.step),
+    [12, undefined, 13],
+  )
+  assert.equal(points[1].record, undefined)
+  assert.equal(points[1].sm, 15)
+  assert.ok(priority(jobsAt(last)[0]) > priority(jobsAt(other)[0]))
+})
+
 test('Startup playback tolerates a flagged short gap without crossing a new process or disconnect', () => {
   assert.equal(previewStart([]), undefined)
   const prev = frame(10_000)

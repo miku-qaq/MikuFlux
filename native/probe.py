@@ -26,6 +26,13 @@ if __name__ != "__main__" and "observation_args" not in globals():
         pass
 
 
+if __name__ != "__main__" and "_nvml_driver" not in globals():
+    try:
+        from nvml_driver import _nvml_driver
+    except ImportError:
+        pass
+
+
 def timestamp():
     return int(time.time() * 1000)
 
@@ -429,9 +436,11 @@ class Observations:
     HINT_PERIOD = 5
     MAX_AGE = 15
 
-    def __init__(self, smi, interval=1):
+    def __init__(self, smi, interval=1, utilization=None):
         self.smi = smi
         self.interval = interval
+        self.utilization = utilization
+        self.last_active, self.last_at = set(), 0
         self.stopping = threading.Event()
         self.hints = self.pmon = None
         self.previous, self.cache = {}, {}
@@ -481,7 +490,56 @@ class Observations:
             except (OSError, RuntimeError):
                 self.next_hint = now + 60
 
+    def driver_activity(self, active):
+        """Attach only samples taken between sightings of the same PID incarnation.
+
+        NVML can omit idle processes. A missing PID is not a utilization of zero.
+        Send only devices without a usable driver query to the pmon fallback.
+        """
+        if not self.utilization:
+            return active
+        before, self.last_active = self.last_active, set(active)
+        since, self.last_at = self.last_at, timestamp()
+        if not active:
+            return active
+        floor = max(since, self.last_at - 5000)
+        if floor >= self.last_at:
+            return {}
+        by_gpu = {}
+        for key in active:
+            by_gpu.setdefault(key[0], []).append(key)
+        fallback = {}
+        for index, keys in by_gpu.items():
+            try:
+                rows = self.utilization(index, floor * 1000)
+                latest = {}
+                for row in rows or ():
+                    stamp, pid = row.timeStamp, row.pid
+                    if (type(stamp) is not int or type(pid) is not int or
+                            not floor < stamp // 1000 <= self.last_at):
+                        continue
+                    old = latest.get(pid)
+                    if old and old[0] > stamp:
+                        continue
+                    values = {field: v for field, v in (("sm", row.smUtil), ("mem", row.memUtil))
+                              if type(v) is int and 0 <= v <= 100}
+                    latest[pid] = (stamp, None if old and old[0] == stamp else values)
+            except Exception:
+                latest = {}
+            if not any(key[1] in latest for key in keys):
+                fallback.update((key, active[key]) for key in keys)
+                continue
+            for key in keys:
+                if key not in before or key[1] not in latest:
+                    continue
+                stamp, values = latest[key[1]]
+                if values:
+                    for item in active[key]:
+                        item.update(values, smAt=stamp // 1000, smSource="nvml")
+        return fallback
+
     def hardware(self, active, now, start):
+        active = self.driver_activity(active)
         if self.pmon:
             self.pmon.keys.intersection_update(active)
             if self.pmon.thread.is_alive():
@@ -781,10 +839,14 @@ def pcie(gen, width):
 
 
 class NVML:
-    """Use a pre-existing Python NVML binding if available. Never install it."""
-    def __init__(self):
-        import pynvml
-        self.n = pynvml
+    """Prefer an existing Python binding, otherwise use the system driver."""
+    def __init__(self, driver=False):
+        self.source = "NVML driver" if driver else "NVML"
+        if driver:
+            self.n = _nvml_driver()
+        else:
+            import pynvml
+            self.n = pynvml
         self.n.nvmlInit()
         self.handles = {}
 
@@ -963,12 +1025,20 @@ class NvidiaProvider(DeviceProvider):
 
     def __init__(self, smi, nvml):
         self.smi, self.nvml, self.query = smi, nvml, None
-        self.source = "NVML" if nvml else "nvidia-smi"
+        self.source = getattr(nvml, "source", "NVML") if nvml else "nvidia-smi"
         self.topology, self.nvlink, self.identity = [], NVLink(), None
         self.next_dmon, self.next_topology = 0, 0
         self.next_nvml, self.next_probe = 0, 0
         self.process_query, self.next_process_probe = 0, 0
         self.previous = set()
+
+    def utilization(self, index, since):
+        if not self.nvml or not self.source.startswith("NVML"):
+            return None
+        handle = self.nvml.handles.get(index)
+        if handle is not None:
+            return self.nvml.call("DeviceGetProcessUtilization", handle, since)
+        return None
 
     def cli_devices(self, expected):
         started = time.monotonic()
@@ -1066,7 +1136,7 @@ class NvidiaProvider(DeviceProvider):
         if devices and processes is None:
             notes.append("Compute process list unavailable")
         self.note = ". ".join(notes) + "." if notes else None
-        self.source = "NVML" if native or not self.smi else "nvidia-smi"
+        self.source = getattr(self.nvml, "source", "NVML") if native or not self.smi else "nvidia-smi"
         if native and cli_used:
             self.source += " + nvidia-smi"
         return sorted(devices, key=lambda g: g["index"]), processes, conflict, native
@@ -1216,7 +1286,10 @@ def discover():
     try:
         nvml = NVML()
     except Exception:
-        nvml = None
+        try:
+            nvml = NVML(driver=True) if callable(globals().get("_nvml_driver")) else None
+        except Exception:
+            nvml = None
     smi = shutil.which("nvidia-smi")
     if smi or nvml:
         return NvidiaProvider(smi, nvml)
@@ -1234,7 +1307,8 @@ def main():
     provider = discover()
     system = SystemProvider()
     frameworks = FrameworkHints()
-    observations = Observations(getattr(provider, "smi", False), interval)
+    observations = Observations(getattr(provider, "smi", False), interval,
+                                getattr(provider, "utilization", None) if getattr(provider, "nvml", None) else None)
     user = username(os.getuid())
     try:
         while True:

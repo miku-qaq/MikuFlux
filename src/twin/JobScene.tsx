@@ -13,14 +13,24 @@ import {
   CircuitBoard,
   AlignJustify,
 } from 'lucide-react'
-import type { Lang } from '../types'
+import type { Lang, Sample } from '../types'
+import type { Job } from '../views/jobs'
+import JobHistory from './JobHistory'
 import { fmt, gib } from '../model'
 import { studio } from './palette'
 import { jobStage, type JobFrame, type JobView } from './jobStage'
 import { layerCount, maxSheets, processSM, recordedEvent, sheetRange } from './jobLayers'
 import './jobScene.css'
 
-export default function JobScene(props: JobFrame & { lang: Lang }) {
+interface Props extends JobFrame {
+  lang: Lang
+  task: Job
+  history: Sample[]
+  sample: Sample
+  seek?: (ts: number) => void
+}
+
+export default function JobScene({ task, history, sample, seek, ...props }: Props) {
   const { gpu, job, lang, theme } = props
   const z = lang === 'zh'
   const holder = useRef<HTMLDivElement>(null)
@@ -119,6 +129,7 @@ export default function JobScene(props: JobFrame & { lang: Lang }) {
       data-stage={event?.stage}
     >
       <div className="mf-js-canvas" ref={holder} aria-label={detail} role="img" />
+      {!layers && mode !== 'card' && seek && <JobHistory {...{ task, history, sample, seek, z }} />}
       {!failed ? (
         <>
           <svg aria-hidden className="mf-js-leads">

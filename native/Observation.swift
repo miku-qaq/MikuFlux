@@ -41,7 +41,10 @@ enum JobObservation {
         if let t = integer("smAt"), t <= remote, remote - t <= 5_000 {
             job["sm"] = amount("sm", 100)
             job["mem"] = amount("mem", 100)
-            if job["sm"] != nil || job["mem"] != nil { job["smAt"] = t }
+            if job["sm"] != nil || job["mem"] != nil {
+                job["smAt"] = t
+                if row["smSource"] as? String == "nvml" { job["smSource"] = "nvml" }
+            }
         }
         guard scope == "owner", hints else { return job }
         if let launcher = row["launcher"] as? String, launchers.contains(launcher) { job["launcher"] = launcher }
@@ -63,18 +66,26 @@ enum JobObservation {
            elapsed.map({ Double(remote - at) <= $0 * 1000 + 1000 }) ?? true {
             job["step"] = step
             job["logAt"] = at
-            job["total"] = integer("total", min: Swift.max(1, step))
-            job["loss"] = amount("loss", 1e12)
-            job["lr"] = amount("lr", 1e12)
-            if row["route"] != nil {
-                if row["phase"] == nil, row["activeLayer"] == nil, let world = job["world"] as? Int {
-                    job["route"] = dispatch(row["route"], world: world)
-                }
-            } else if let phase = row["phase"] as? String, ["forward", "backward", "optimizer"].contains(phase) {
-                job["phase"] = phase
-                if phase != "optimizer" {
-                    let count = integer("layers", max: 65536) ?? 65536
-                    job["activeLayer"] = integer("activeLayer", max: count - 1, min: 0)
+            if job["rank"] != nil, let attribution = row["stepScope"] as? String,
+               ["matched", "mismatch"].contains(attribution) {
+                job["stepScope"] = attribution
+            }
+            // Keep the conflict visible for shared outputs, but never attach
+            // a different rank's loss, phase, or dispatch to this worker.
+            if job["stepScope"] as? String != "mismatch" {
+                job["total"] = integer("total", min: Swift.max(1, step))
+                job["loss"] = amount("loss", 1e12)
+                job["lr"] = amount("lr", 1e12)
+                if row["route"] != nil {
+                    if row["phase"] == nil, row["activeLayer"] == nil, let world = job["world"] as? Int {
+                        job["route"] = dispatch(row["route"], world: world)
+                    }
+                } else if let phase = row["phase"] as? String, ["forward", "backward", "optimizer"].contains(phase) {
+                    job["phase"] = phase
+                    if phase != "optimizer" {
+                        let count = integer("layers", max: 65536) ?? 65536
+                        job["activeLayer"] = integer("activeLayer", max: count - 1, min: 0)
+                    }
                 }
             }
         }

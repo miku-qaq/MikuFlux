@@ -679,6 +679,68 @@ class ObservationTests(unittest.TestCase):
             self.assertIsNone(probe.pmon_read(stopping, 8))
             self.assertEqual(popen.call_count, 2)
 
+    def test_driver_activity_keeps_latest_exact_match_without_overwriting_zero(self):
+        def sample(pid, ts, sm, mem):
+            return Record(pid=pid, timeStamp=ts, smUtil=sm, memUtil=mem)
+        activity = Mock(return_value=[sample(42, 10500500, 32, 1), sample(42, 11999708, 0, 8), sample(42, 11400000, 25, 1),
+                                      sample(42, 12001000, 99, 0), sample(43, 11999999, 95, 0)])
+        obs = probe.Observations(True, utilization=activity)
+        p, other = self.row(), self.row()
+        other["pid"] = 77
+        with patch.object(probe, "timestamp", side_effect=[11000, 12000, 13000]), \
+                patch.object(probe, "ObservationTask") as fallback:
+            obs.annotate([p, other], [self.GPU])
+            self.assertNotIn("sm", p["observation"])
+            obs.annotate([p, other], [self.GPU])
+            self.assertEqual(p["observation"], dict(started=111, scope="other", smSource="nvml",
+                                                     sm=0, mem=8, smAt=11999))
+            self.assertNotIn("smAt", other["observation"])
+            activity.assert_called_with(0, 11000000)
+            activity.return_value = [sample(42, 12600100, 50, 0), sample(42, 12600100, 30, 0)]
+            obs.annotate([p], [self.GPU])
+            self.assertNotIn("sm", p["observation"])
+            fallback.assert_not_called()
+
+    def test_driver_activity_rechecks_identity_age_and_bounds(self):
+        for kind in ("pid", "uid", "gpu", "mig", "absent", "stale", "future", "repeat", "invalid"):
+            with self.subTest(kind=kind):
+                latest = {"stale": 14999, "future": 20001, "repeat": 19000}.get(kind, 19900)
+                activity = Mock(return_value=[Record(pid=42, timeStamp=latest*1000,
+                                                     smUtil=101 if kind == "invalid" else 3, memUtil=-1)])
+                obs = probe.Observations(False, utilization=activity)
+                p = self.row(started=112 if kind == "pid" else 111)
+                if kind == "uid":
+                    p.uid += 1
+                card = dict(self.GPU, uuid="GPU-two") if kind == "gpu" else self.GPU
+                if kind == "mig":
+                    card = dict(card, mig="Enabled")
+                with patch.object(probe, "timestamp", side_effect=[10000 if kind == "stale" else 19000, 20000]):
+                    obs.annotate([] if kind == "absent" else [self.row()], [self.GPU])
+                    obs.annotate([p], [card])
+                self.assertNotIn("smAt", p["observation"])
+                self.assertNotIn("smSource", p["observation"])
+
+    def test_driver_activity_fallback_is_scoped_and_recovers(self):
+        obs = probe.Observations(True, utilization=Mock())
+        cards = [self.GPU, dict(self.GPU, index=1, uuid="GPU-two")]
+        rows = [self.row(), self.row(gpu=1)]
+        values = [Record(pid=42, timeStamp=9999900, smUtil=2, memUtil=4294967295)]
+        obs.utilization.side_effect = [[Record(pid=42, timeStamp=9499900, smUtil=1, memUtil=1)], OSError(), values, None]
+        with patch.object(probe, "timestamp", side_effect=[9500, 10000]), \
+                patch.object(probe, "ObservationTask") as worker:
+            obs.annotate(rows, cards)
+            pending = worker.return_value
+            pending.keys = set(worker.call_args[0][0])
+            self.assertEqual(pending.keys, {(1, 42, 111, "GPU-two", self.uid+1)})
+            pending.thread.is_alive.return_value = False
+            pending.result = {(0, 42): {"sm": 90}, (1, 42): {"sm": 55}}
+            pending.done, pending.at = probe.time.monotonic(), 9800
+            obs.annotate(rows, cards)
+        self.assertEqual(rows[0]["observation"]["sm"], 2)
+        self.assertNotIn("mem", rows[0]["observation"])
+        self.assertEqual(rows[1]["observation"]["sm"], 55)
+        self.assertNotIn("smSource", rows[1]["observation"])
+
     def test_pmon_matches_pid_start_gpu_and_time(self):
         def measure(row, gpu, age=1):
             self.obs.pmon = Record(keys={(0,42,111,"GPU-one",self.uid+1)}, at=1234000, done=10-age,
@@ -914,7 +976,8 @@ class SystemTests(unittest.TestCase):
         self.assertNotIn("argv", record)
 
     def test_no_accelerator(self):
-        with patch.dict(sys.modules, pynvml=None), patch.object(probe.shutil, "which", return_value=None):
+        with patch.dict(sys.modules, pynvml=None), patch.object(probe.shutil, "which", return_value=None), \
+                patch.object(probe, "_nvml_driver", side_effect=ImportError):
             self.assertEqual(probe.discover().sample(), ([], None, []))
 
     def test_probe_grammar(self):
