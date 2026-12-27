@@ -211,8 +211,11 @@ export function jobStage(
     if (t === 1) flight = undefined
   }
   function resize() {
-    width = holder.clientWidth
-    height = holder.clientHeight
+    const w = holder.clientWidth,
+      h = holder.clientHeight
+    if (w === width && h === height && window.devicePixelRatio === dpr) return
+    width = w
+    height = h
     if (!width || !height) return
     dpr = window.devicePixelRatio
     // Keep the fill budget bounded on large Retina surfaces.
@@ -349,12 +352,18 @@ export function jobStage(
     cancelAnimationFrame(raf)
     last = raf = 0
     resetBeforeDraw = true
+    if (disposed || !visible || document.hidden) return
+    resize()
     invalidate()
   }
   const observer = new ResizeObserver(resize)
   observer.observe(holder)
-  const view = new IntersectionObserver(([entry]) => {
-    visible = entry.isIntersecting
+  const view = new IntersectionObserver((entries) => {
+    // Rapid hide/restore may arrive in a single callback. Only its final
+    // state determines whether the next paused frame is allowed to draw.
+    const latest = entries.at(-1)
+    if (!latest) return
+    visible = latest.isIntersecting
     visibility()
   })
   view.observe(holder)
@@ -363,6 +372,8 @@ export function jobStage(
   canvas.addEventListener('pointerdown', down)
   canvas.addEventListener('click', pick)
   document.addEventListener('visibilitychange', visibility)
+  window.addEventListener('pageshow', visibility)
+  canvas.addEventListener('webglcontextrestored', visibility)
   resize()
   sync(current)
   function dispose() {
@@ -371,6 +382,8 @@ export function jobStage(
     view.disconnect()
     cancelAnimationFrame(raf)
     document.removeEventListener('visibilitychange', visibility)
+    window.removeEventListener('pageshow', visibility)
+    canvas.removeEventListener('webglcontextrestored', visibility)
     orbit.removeEventListener('change', invalidate)
     orbit.removeEventListener('start', interrupt)
     canvas.removeEventListener('pointerdown', down)

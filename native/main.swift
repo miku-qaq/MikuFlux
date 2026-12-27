@@ -304,6 +304,12 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
       let data = message.body as? Object, let type = data["type"] as? String
     else { return }
     let host = data["host"] as? String ?? ""
+    #if QA
+      if JobDesktop.enabled {
+        JobDesktop.receive(type, data, send: send)
+        return
+      }
+    #endif
     switch type {
     case "ready":
       send(["type": "aliases", "aliases": collector.aliases()])

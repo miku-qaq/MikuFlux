@@ -26,6 +26,26 @@ try {
   })
   await page.addInitScript(() => {
     window.out = []
+    // A rapid hide/show can be delivered in one batch. Keep normal browser
+    // notifications too, so the paused camera still has to draw a fresh frame.
+    const callbacks = new WeakMap()
+    window.IntersectionObserver = class extends IntersectionObserver {
+      constructor(callback, options) {
+        super(callback, options)
+        this.callback = callback
+      }
+      observe(target) {
+        callbacks.set(target, this.callback)
+        super.observe(target)
+      }
+    }
+    window.toggleJobViewport = () => {
+      const target = document.querySelector('.mf-js-canvas')
+      callbacks.get(target)([
+        { target, isIntersecting: false },
+        { target, isIntersecting: true },
+      ])
+    }
     window.webkit = {
       messageHandlers: {
         desktop: {
@@ -223,14 +243,39 @@ print(json.dumps([row(i) for i in range(12)]))
     done: true,
   })
   await page.waitForFunction(() => document.querySelector('.live-indicator')?.innerText === '回放')
+  await $('.toolbar button[title="暂停回放"]').click()
+  const paused = await $('.toolbar time').innerText()
   await send(frame(47))
+  await page.waitForTimeout(300)
+  assert.equal(await $('.toolbar time').innerText(), paused)
+  assert.equal(await $('.live-indicator').innerText(), '已暂停')
+  assert.equal(await $('.measured').innerText(), '历史实测')
+  await $('.toolbar button[title="播放历史"]').click()
+  await page.waitForFunction(() => document.querySelector('.live-indicator')?.innerText === '回放')
   await page.waitForFunction(() => document.querySelector('.live-indicator')?.innerText === '已暂停')
   assert.match(await $('.jt-log strong').innerText(), /221 \/ 2000/)
   assert.equal(await $('.jt-sm .jt-point').count(), 3)
   assert.equal(await $('.measured').innerText(), '历史实测')
   assert.equal((await posts()).filter((e) => e.type === 'connect').length, 1)
-  await $('.live-button').click()
+  await page.evaluate(() => window.toggleJobViewport())
+  const path = await $('.mf-js-device-lead path').getAttribute('d')
+  await $('.mf-js-presets button').last().click()
+  await page.waitForFunction(
+    (previous) => document.querySelector('.mf-js-device-lead path')?.getAttribute('d') !== previous,
+    path,
+  )
+  await $('[data-page=overview]').click()
+  await $('.overview section').first().waitFor()
+  assert.equal(await $('.measured').innerText(), '实测')
+  assert.equal(await $('.live-indicator').innerText(), '实时')
+  assert.equal(await $('.toolbar time').innerText(), await $('.overview section time').innerText())
+  await $('[data-page=twin]').click()
+  await $('.jt-log').waitFor()
+  assert.match(await $('.jt-log strong').innerText(), /221 \/ 2000/)
+  await $('[data-page=overview]').click()
+  await $('.overview section header button').first().click()
   await page.waitForFunction(() => document.querySelector('.jt-log strong')?.innerText.includes('231 /'))
+  assert.equal(await $('.live-indicator').innerText(), '实时')
   await send({ ...clipMessage, lines: [JSON.stringify(series[1])], done: true })
   assert.equal(await $('.jt-sm .jt-point').count(), 48)
   console.log('PASS indexed recording selection, isolation, playback, return to live and process navigation')

@@ -7,6 +7,10 @@ func verify(_ window: NSWindow, _ web: WKWebView) {
     let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
       .appendingPathComponent("build/qa")
     try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    if JobDesktop.enabled {
+      await JobDesktop.verify(window, web, root)
+      return
+    }
     var log = ""
     var failures = 0
     func wait(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }

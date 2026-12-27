@@ -161,6 +161,11 @@ function App() {
   const isTwin = page === 'twin'
   const all = z ? '所有服务器' : 'All Servers'
   const live = at == null
+  // Overview and alerts show current connections even while a historical
+  // cursor is retained for returning to the twin.
+  const fleetView = page === 'overview' || page === 'alerts'
+  const headerLive = fleetView || live
+  const headerSample = fleetView ? host?.sample : sample
   const small = width < 1150
   const narrow = width < 1020
   const mini = collapsed ?? small
@@ -245,7 +250,7 @@ function App() {
   function pick(n: string, go = true) {
     opening.current = false
     if (small) collapse(true)
-    if (n === name && archiveEnd) {
+    if (n === name && archiveEnd && !(fleetView && host?.sample)) {
       setPage('twin')
       return
     }
@@ -255,8 +260,8 @@ function App() {
     const frame = hosts.find((h) => h.name === n)?.sample
     select(n ? (torchDevice(frame)?.index ?? frame?.gpus[0]?.index ?? 0) : null)
     setJobMode('auto')
-    if (!demo && n && !frame) autoSelect.current = n
     seek(null)
+    autoSelect.current = !demo && n && !frame ? n : null
     angle('reset')
     if (go) setPage('twin')
     setRange(300)
@@ -266,14 +271,16 @@ function App() {
     if (small) collapse(true)
     if (!name && ['gpu', 'process', 'timeline'].includes(next) && hosts.length)
       pick((active[0] ?? hosts[0]).name, false)
+    if (next === 'overview' || next === 'alerts' || next === 'trace') {
+      pendingPlay.current = false
+      replayLatest.current = false
+      setPlaying(false)
+    }
     if (next === 'overview' || next === 'alerts') {
       if (!archiveEnd) seek(null)
-      else setPlaying(false)
     }
     if (next === 'trace') {
       setOpenedTrace(true)
-      setPlaying(false)
-      replayLatest.current = false
     }
     setPage(next)
   }
@@ -312,6 +319,7 @@ function App() {
     }
   }, [archiveEnd, rows])
   const hasLive = !!host?.sample
+  const controlReplay = !headerLive && (playing || !!clip || !hasLive)
   useEffect(() => {
     if (!playing) return
     let now = performance.now()
@@ -457,7 +465,7 @@ function App() {
       {archiveEnd && canConnect(h) ? (z ? '连接实时' : 'Connect live') : connectionLabel(h, lang)}
     </button>
   )
-  const unavailable = !!sample && !sample.gpus.length
+  const unavailable = !!headerSample && !headerSample.gpus.length
   const noData = (
     <div className="empty state">
       <Unplug size={25} />
@@ -566,9 +574,9 @@ function App() {
               </div>
             )}
             {demo && !trace && <b className="demo">DEMO</b>}
-            {!demo && host && !trace && (sample || archiveEnd) && (
-              <b className={'measured' + (!live ? ' historical' : '')}>
-                {live ? (z ? '实测' : 'SSH') : z ? '历史实测' : 'History'}
+            {!demo && host && !trace && (headerSample || (!headerLive && archiveEnd)) && (
+              <b className={'measured' + (!headerLive ? ' historical' : '')}>
+                {headerLive ? (z ? '实测' : 'SSH') : z ? '历史实测' : 'History'}
               </b>
             )}
             <div className="spacer" />
@@ -588,7 +596,11 @@ function App() {
             <div
               className={
                 'live-indicator ' +
-                (trace || !live ? 'paused' : (host && !sample) || !active.length || unavailable ? 'down' : '')
+                (trace || !headerLive
+                  ? 'paused'
+                  : (host && !headerSample) || !active.length || unavailable
+                    ? 'down'
+                    : '')
               }
             >
               <i className="dot" />
@@ -600,7 +612,7 @@ function App() {
                   : z
                     ? '本地分析'
                     : 'Local analysis'
-                : !live
+                : !headerLive
                   ? playing
                     ? z
                       ? '回放'
@@ -612,7 +624,7 @@ function App() {
                     ? z
                       ? '无设备'
                       : 'No GPU'
-                    : host && !sample
+                    : host && !headerSample
                       ? statusText(host.status, lang)
                       : active.length
                         ? z
@@ -626,18 +638,22 @@ function App() {
               <>
                 <time
                   title={
-                    !live && sample ? new Date(sample.ts).toLocaleString() : z ? '上次采样' : 'Last sample'
+                    !headerLive && headerSample
+                      ? new Date(headerSample.ts).toLocaleString()
+                      : z
+                        ? '上次采样'
+                        : 'Last sample'
                   }
                 >
-                  {!trace && stamp(sample?.ts ?? (cluster ? active[0]?.sample?.ts : undefined))}
+                  {!trace && stamp(headerSample?.ts ?? (cluster ? active[0]?.sample?.ts : undefined))}
                 </time>
                 <div className="separator" />
-                {!live && sample && !hasLive && !active.length && !demo ? (
+                {!headerLive && headerSample && !hasLive && !active.length && !demo ? (
                   <span
                     className="recorded-interval"
                     title={z ? '此历史样本的设定采样间隔' : 'Configured interval for this historical sample'}
                   >
-                    <Timer size={15} /> {sample.interval} s
+                    <Timer size={15} /> {headerSample.interval} s
                   </span>
                 ) : (
                   <Select
@@ -650,9 +666,9 @@ function App() {
                   </Select>
                 )}
                 <Icon
-                  icon={live || playing ? Pause : Play}
+                  icon={headerLive || playing ? Pause : Play}
                   label={
-                    !live && !hasLive
+                    controlReplay
                       ? playing
                         ? z
                           ? '暂停回放'
@@ -660,7 +676,7 @@ function App() {
                         : z
                           ? '播放历史'
                           : 'Play recording'
-                      : live
+                      : headerLive
                         ? z
                           ? '暂停显示'
                           : 'Pause display'
@@ -668,9 +684,9 @@ function App() {
                           ? '恢复实时'
                           : 'Resume live'
                   }
-                  disabled={emptyHistory || cluster || trace || page === 'overview' || page === 'alerts'}
+                  disabled={emptyHistory || cluster || trace || fleetView}
                   onClick={() =>
-                    !live && !hasLive ? play() : seek(live ? (sample?.ts ?? rows.at(-1)?.ts ?? null) : null)
+                    controlReplay ? play() : seek(live ? (sample?.ts ?? rows.at(-1)?.ts ?? null) : null)
                   }
                 />
               </>

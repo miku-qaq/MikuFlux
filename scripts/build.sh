@@ -10,7 +10,7 @@ name=MikuFlux
 extra=()
 if [[ "${1:-}" == "--qa" ]]; then
   name=MikuFluxQA
-  extra=(-D QA tests/desktop.swift)
+  extra=(-D QA tests/desktop.swift tests/jobDesktop.swift)
 fi
 app="build/$name.app"
 stage="$(mktemp -d "$PWD/build/pkg.XXXXXX")"
