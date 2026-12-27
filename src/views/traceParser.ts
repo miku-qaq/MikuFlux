@@ -1,3 +1,4 @@
+import { nsightReader } from './nsight.ts'
 import { readHardware } from './traceHardware.ts'
 import type { Sample } from '../types'
 import { decodePerfetto } from './perfetto.ts'
@@ -101,6 +102,14 @@ export function parseTrace(data: unknown): TraceData {
   const root = record(data)
   const raw = Array.isArray(data) ? data : root.traceEvents
   if (!Array.isArray(raw)) throw new Error('format')
+  const builder = traceBuilder(root)
+  for (const item of raw) builder.consume(record(item))
+  return builder.finish()
+}
+
+// JSONL readers pass one record at a time. Keep only normalized spans, never
+// the decoded source, the JSON object list and normalized spans together.
+function traceBuilder(root: Raw) {
   const rootRank = label(record(root.distributedInfo).rank, root.rank)
   const pending = new Map<string, Raw[]>()
   const events: Span[] = []
@@ -141,8 +150,7 @@ export function parseTrace(data: unknown): TraceData {
     })
     last = Math.max(last, end)
   }
-  for (const item of raw) {
-    const entry = record(item)
+  function consume(entry: Raw) {
     const { ph, ts, dur } = entry
     if (ph === 'X') {
       if (typeof ts === 'number' && typeof dur === 'number') add(entry, ts + dur)
@@ -159,16 +167,19 @@ export function parseTrace(data: unknown): TraceData {
       }
     } else skipped++
   }
-  for (const stack of pending.values()) skipped += stack.length
-  if (!events.length) throw new Error('empty')
-  events.sort((a, b) => a.start - b.start || b.end - a.end)
-  const origin = events[0].start
-  for (const span of events) {
-    span.start -= origin
-    span.end -= origin
+  function finish(): TraceData {
+    for (const stack of pending.values()) skipped += stack.length
+    if (!events.length) throw new Error('empty')
+    events.sort((a, b) => a.start - b.start || b.end - a.end)
+    const origin = events[0].start
+    for (const span of events) {
+      span.start -= origin
+      span.end -= origin
+    }
+    const samples = readHardware(root.mikufluxHardware)
+    return { events, origin, duration: last - origin, skipped, ...(samples ? { samples } : {}) }
   }
-  const samples = readHardware(root.mikufluxHardware)
-  return { events, origin, duration: last - origin, skipped, ...(samples ? { samples } : {}) }
+  return { consume, finish }
 }
 
 type Interval = [number, number]
@@ -217,8 +228,74 @@ export const fileLimit = 96 * 1024 * 1024
 export async function importTrace(file: File) {
   return (await readTrace(file, fileLimit)).data
 }
+async function readLines(file: File, budget: number) {
+  const gzip = /\.gz$/i.test(file.name)
+  const stream = gzip ? file.stream().pipeThrough(new DecompressionStream('gzip')) : file.stream()
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  const builder = traceBuilder({})
+  const csv = /\.csv(?:\.gz)?$/i.test(file.name) ? nsightReader() : undefined
+  let bytes = 0,
+    skipped = 0
+  function line(text: string) {
+    if (!text.trim()) return
+    if (csv) {
+      const event = csv(text)
+      if (event) builder.consume(event)
+      else if (event !== null) skipped++
+      return
+    }
+    let item: Raw
+    try {
+      item = record(JSON.parse(text))
+    } catch {
+      skipped++
+      return
+    }
+    if (item.ph === 'X') builder.consume(item)
+    else skipped++
+  }
+  // Never concatenate a long unterminated line once per chunk.
+  let parts: string[] = []
+  function split(chunk: string) {
+    let start = 0
+    for (let i = 0; i < chunk.length; i++) {
+      const code = chunk.charCodeAt(i)
+      if (code !== 10 && code !== 13) continue
+      const tail = chunk.slice(start, i)
+      if (parts.length) {
+        parts.push(tail)
+        line(parts.join(''))
+        parts = []
+      } else line(tail)
+      start = i + 1
+    }
+    if (start < chunk.length) parts.push(chunk.slice(start))
+  }
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      bytes += value.byteLength
+      if (bytes > budget) {
+        await reader.cancel()
+        throw new Error('large')
+      }
+      split(decoder.decode(value, { stream: true }))
+    }
+    split(decoder.decode())
+    if (parts.length) line(parts.join(''))
+    const data = builder.finish()
+    data.skipped += skipped
+    return { data, bytes }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
 export async function readTrace(file: File, budget: number) {
-  if (file.size > fileLimit) throw new Error('large')
+  if (file.size > fileLimit || (!/\.gz$/i.test(file.name) && file.size > budget)) throw new Error('large')
+  if (/\.(?:jsonl|csv)(?:\.gz)?$/i.test(file.name)) return readLines(file, budget)
   const binary = /\.(?:pftrace|perfetto-trace)(?:\.gz)?$/i.test(file.name)
   const chunks: Uint8Array[] = []
   let text = ''
@@ -258,23 +335,6 @@ export async function readTrace(file: File, budget: number) {
     const result = decodePerfetto(raw)
     const data = parseTrace(result)
     data.skipped += result.skipped
-    return { data, bytes }
-  }
-  if (/\.jsonl(?:\.gz)?$/i.test(file.name)) {
-    const entries: Raw[] = []
-    let skipped = 0
-    for (const match of text.matchAll(/[^\r\n]+/g)) {
-      if (!match[0].trim()) continue
-      try {
-        const e = record(JSON.parse(match[0]))
-        if (e.ph === 'X') entries.push(e)
-        else skipped++
-      } catch {
-        skipped++
-      }
-    }
-    const data = parseTrace(entries)
-    data.skipped += skipped
     return { data, bytes }
   }
   return { data: parseTrace(JSON.parse(text)), bytes }

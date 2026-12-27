@@ -4,14 +4,12 @@ import type { GPU, Observation, RenderSettings } from '../types'
 import { disposeGraph, environment } from './geometry'
 import { buildPackage, gpuPackage, isHBM } from './package'
 import { type Surface, studio } from './palette'
-import { jobLayers, processSM } from './jobLayers'
+import { jobLayers, jobResolution, processSM, recordedEvent } from './jobLayers'
 
-export interface JobFrame {
+export interface JobFrame extends RenderSettings {
   gpu: GPU
   job: Observation
   theme: Surface
-  animate: boolean
-  reduced: boolean
 }
 export type JobView = 'iso' | 'front' | 'card'
 
@@ -35,6 +33,7 @@ export function jobStage(
   const camera = new T.OrthographicCamera(-3, 3, 3, -3, 0.1, 40)
   const startAngle = 0.53
   let current = initial,
+    event = recordedEvent(initial.job),
     width = 0,
     height = 0,
     dpr = 0
@@ -59,7 +58,7 @@ export function jobStage(
   scene.environment = sky
   const key = new T.DirectionalLight(0xf6fdff)
   key.position.set(-6, 7, -4)
-  key.castShadow = true
+  key.castShadow = initial.shadows
   key.shadow.autoUpdate = false
   key.shadow.needsUpdate = true
   key.shadow.normalBias = 0.009
@@ -67,7 +66,7 @@ export function jobStage(
   Object.assign(key.shadow.camera, { top: 2.8, left: -2.8, right: 2.8, bottom: -2.8, near: 0.1, far: 19 })
   key.shadow.camera.updateProjectionMatrix()
   key.shadow.mapSize.set(1024, 1024)
-  renderer.shadowMap.enabled = true
+  renderer.shadowMap.enabled = initial.shadows
   renderer.shadowMap.type = T.PCFShadowMap
   const rim = new T.DirectionalLight(0xb6ccff)
   rim.position.set(3, 4, -8)
@@ -88,14 +87,6 @@ export function jobStage(
   let last = 0,
     time = 0,
     resetBeforeDraw = true
-  const settings: RenderSettings = {
-    quality: 'balanced',
-    glow: true,
-    shadows: true,
-    reduced: false,
-    animate: true,
-  }
-
   // Anchor to the nearest visible corner. Keep leaders away from the die and
   // hide them when zooming has pushed their anchor off the canvas.
   function leader(tag: Tag, upper: boolean) {
@@ -105,31 +96,43 @@ export function jobStage(
     }
     const hw = upper ? stack.width * 0.5 - 0.13 : 1.554
     const hd = upper ? stack.depth * 0.5 - 0.13 : 1.25
-    const y = upper ? stack.plates[selected === 0 ? 1 : 0].position.y : 0.44
+    const recorded = event?.sheet ?? -1
+    const plate = stack.plates[recorded >= 0 ? recorded : selected === 0 ? 1 : 0].position
+    const y = upper ? plate.y : 0.44
     const s = upper ? -1 : 1
     const label = tag.label
     const tx = label.offsetLeft + (upper ? label.offsetWidth : 0)
-    const ty = label.offsetTop + label.offsetHeight * 0.5
+    const ty = label.offsetTop + (upper && recorded >= 0 ? label.offsetHeight - 16 : label.offsetHeight * 0.5)
     let best = Infinity,
       px = 0,
       py = 0
     for (const i of [-1, 1])
       for (const j of [-1, 1]) {
-        const v = new T.Vector3(hw * i, y, hd * j).project(camera)
+        const v = new T.Vector3(hw * i + (upper ? plate.x : 0), y, hd * j + (upper ? plate.z : 0)).project(
+          camera,
+        )
         const x = (1 + v.x) * width * 0.5,
           cy = (1 - v.y) * height * 0.5
-        const score = Math.hypot(x - tx, cy - ty)
+        // For a log mark, keep the pin on the visible left edge. The nearest
+        // corner may be hidden behind half the stack on a narrow canvas.
+        const score = upper && recorded >= 0 ? x - cy * 0.03 : Math.hypot(x - tx, cy - ty)
         if (score < best) {
           best = score
           px = x
           py = cy
         }
       }
-    const hide = px < 4 || px > width - 4 || py < 4 || py > height - 4 || s * (tx - px) < 6
+    const below = label.offsetTop + label.offsetHeight
+    const vertical = upper && recorded >= 0 && px < tx + 6 && py > below + 10
+    const hide = px < 4 || px > width - 4 || py < 4 || py > height - 4 || (!vertical && s * (tx - px) < 6)
     tag.dot.style.visibility = tag.path.style.visibility = hide ? 'hidden' : 'visible'
     if (hide) return
     const bend = px + s * Math.min(Math.abs(ty - py) * 1.02, Math.abs(tx - px) * 0.75)
-    tag.path.setAttribute('d', 'M' + tx + ' ' + ty + ' H' + bend + ' L' + px + ' ' + py)
+    const start = T.MathUtils.clamp(px - 12, label.offsetLeft + 10, tx - 10)
+    tag.path.setAttribute(
+      'd',
+      vertical ? `M${start} ${below} V${py - 9} L${px} ${py}` : `M${tx} ${ty} H${bend} L${px} ${py}`,
+    )
     tag.dot.setAttribute('cx', String(px))
     tag.dot.setAttribute('cy', String(py))
   }
@@ -147,6 +150,7 @@ export function jobStage(
       selected,
       a,
       card,
+      event,
     )
     stack.turn(a)
     const x = Math.abs(Math.sin(a)),
@@ -161,10 +165,15 @@ export function jobStage(
     const standard = tight ? Math.min(49, height * 0.164) : Math.max(17, height * 0.072)
     const access = Math.min(height * 0.208, width <= 540 ? 56 : 65)
     const padY = mode === 'front' ? access : T.MathUtils.lerp(standard, access, spread)
-    const units = Math.max(1, Math.min((width - 2 * padX) / side, (height - 2 * padY) / (top - bottom)))
+    const label = tags[0].label
+    const topPad =
+      event && (width < 640 || width < height * 1.5)
+        ? Math.max(padY, Math.min(height * 0.31, label.offsetTop + label.offsetHeight + 7))
+        : padY
+    const units = Math.max(1, Math.min((width - 2 * padX) / side, (height - padY - topPad) / (top - bottom)))
     const w = width / (2 * units),
       h = height / (2 * units)
-    const center = (bottom + top) / 2
+    const center = (bottom + top) / 2 + (topPad - padY) / (2 * units)
     Object.assign(camera, { left: -w, right: w, top: center + h, bottom: center - h })
     camera.updateProjectionMatrix()
     camera.updateMatrixWorld()
@@ -218,10 +227,8 @@ export function jobStage(
     height = h
     if (!width || !height) return
     dpr = window.devicePixelRatio
-    // Keep the fill budget bounded on large Retina surfaces.
-    const ratio = Math.min(2, dpr, Math.max(1, Math.sqrt(1_750_000 / (width * height))))
-    if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio)
-    renderer.setSize(width, height, false)
+    const ratio = jobResolution(width, height, dpr, current.quality)
+    renderer.setDrawingBufferSize(width, height, ratio)
     invalidate()
   }
   function draw(now: number) {
@@ -229,7 +236,8 @@ export function jobStage(
     if (disposed || !visible || document.hidden || !width || !height) return
     // Keep sample and camera changes responsive on high-refresh displays
     // without rerendering the same animation on every 120 Hz tick.
-    if (!dirty && last && now - last < (!document.hasFocus() ? 62 : 12)) {
+    const interval = !document.hasFocus() ? 62 : current.quality === 'low' ? 30 : 12
+    if (!dirty && last && now - last < interval) {
       schedule()
       return
     }
@@ -245,20 +253,19 @@ export function jobStage(
         dirty = true
       }
       const sm = processSM(gpu, job.sm)
-      const deviceActive = (gpu.util ?? 0) > 0 || (gpu.memUtil ?? 0) > 0
+      const deviceActive =
+        (gpu.util ?? 0) > 0 || ((gpu.memUtil ?? 0) > 0 && (gpu.memUsed ?? 0) > 0 && (gpu.memTotal ?? 0) > 0)
       const dt = moving && last ? Math.max(0, Math.min(0.075, (now - last) / 1000)) : 0
       last = moving ? now : 0
       if (dirty) frame()
-      settings.animate = moving
-      settings.reduced = reduced
       if ((gpu.util ?? 0) > 0) time += dt
       chip.update(
         gpu,
         false,
         false,
         false,
-        true,
-        settings,
+        current.quality !== 'low' || mode === 'card' || camera.zoom > 1.25,
+        current,
         theme,
         time,
         dt,
@@ -266,7 +273,7 @@ export function jobStage(
       )
       resetBeforeDraw = false
       const overview = selected < 0 && mode !== 'card'
-      stack.update(sm, theme === 'light', dt, overview)
+      stack.update(sm, theme === 'light', dt, overview, current, event?.stage)
       renderer.render(scene, camera)
       if (moving && (flight || spread !== target || (overview && (sm ?? 0) > 0) || deviceActive)) schedule()
     } catch (e) {
@@ -278,6 +285,15 @@ export function jobStage(
   function sync(next: JobFrame, view: JobView = 'iso', sheet = -1) {
     const old = current
     current = next
+    event = recordedEvent(next.job)
+    if (old.quality !== next.quality) {
+      dpr = 0
+      resize()
+    }
+    if (old.shadows !== next.shadows) {
+      key.castShadow = renderer.shadowMap.enabled = next.shadows
+      key.shadow.needsUpdate = next.shadows
+    }
     if (old.job.layers !== next.job.layers) stack.configure(next.job.layers)
     const opening = (selected === -1) !== (sheet === -1)
     if (mode !== view || opening || (old.job.layers !== next.job.layers && !manual)) {
@@ -352,6 +368,7 @@ export function jobStage(
     cancelAnimationFrame(raf)
     last = raf = 0
     resetBeforeDraw = true
+    key.shadow.needsUpdate = current.shadows
     if (disposed || !visible || document.hidden) return
     resize()
     invalidate()
@@ -373,6 +390,7 @@ export function jobStage(
   canvas.addEventListener('click', pick)
   document.addEventListener('visibilitychange', visibility)
   window.addEventListener('pageshow', visibility)
+  window.addEventListener('resize', resize)
   canvas.addEventListener('webglcontextrestored', visibility)
   resize()
   sync(current)
@@ -383,6 +401,7 @@ export function jobStage(
     cancelAnimationFrame(raf)
     document.removeEventListener('visibilitychange', visibility)
     window.removeEventListener('pageshow', visibility)
+    window.removeEventListener('resize', resize)
     canvas.removeEventListener('webglcontextrestored', visibility)
     orbit.removeEventListener('change', invalidate)
     orbit.removeEventListener('start', interrupt)

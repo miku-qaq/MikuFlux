@@ -108,38 +108,45 @@ final class Store {
     if abs(ts - lastTrim) >= 15000 { try trim(ts) }
   }
 
-  /// Send bounded batches so long ranges don't require a large allocation on the main thread.
-  func read(host: String, start: Int, end: Int, send: ([String]) -> Bool) throws {
+  /// A cursor is an inclusive timestamp in the (host, ts) primary key. Drop
+  /// the statement between pages so collection and retention can keep running.
+  func page(host: String, start: Int, end: Int) throws -> (lines: [String], next: Int?) {
     var st: OpaquePointer?
-    try check(
-      sqlite3_prepare_v2(
-        db, "SELECT body FROM samples WHERE host=? AND ts BETWEEN ? AND ? ORDER BY ts", -1, &st, nil
-      ))
+    try check(sqlite3_prepare_v2(db,
+      "SELECT ts, body FROM samples WHERE host=? AND ts BETWEEN ? AND ? ORDER BY ts LIMIT 513",
+      -1, &st, nil))
     defer { sqlite3_finalize(st) }
-    sqlite3_bind_text(st, 1, host, -1, transient)
-    sqlite3_bind_int64(st, 2, Int64(start))
-    sqlite3_bind_int64(st, 3, Int64(end))
-    var batch = [String]()
+    try check(sqlite3_bind_text(st, 1, host, -1, transient))
+    try check(sqlite3_bind_int64(st, 2, Int64(start)))
+    try check(sqlite3_bind_int64(st, 3, Int64(end)))
+    var lines = [String]()
     var bytes = 0
     while true {
       let rc = sqlite3_step(st)
-      if rc != SQLITE_ROW {
+      guard rc == SQLITE_ROW else {
         try check(rc)
-        break
+        return (lines, nil)
       }
-      let count = Int(sqlite3_column_bytes(st, 0))
-      if let ptr = sqlite3_column_blob(st, 0) {
-        batch.append(
-          String(decoding: UnsafeRawBufferPointer(start: ptr, count: count), as: UTF8.self))
+      let count = Int(sqlite3_column_bytes(st, 1))
+      // Always make progress on one large sample. The cursor points to the
+      // first unread row, not the previous timestamp plus an unsafe offset.
+      if lines.count == 512 || (!lines.isEmpty && bytes + count > 640 * 1024) {
+        return (lines, Int(sqlite3_column_int64(st, 0)))
+      }
+      if let ptr = sqlite3_column_blob(st, 1) {
+        lines.append(String(decoding: UnsafeRawBufferPointer(start: ptr, count: count), as: UTF8.self))
         bytes += count
       }
-      if bytes >= 768 * 1024 {
-        if !send(batch) { return }
-        batch.removeAll()
-        bytes = 0
-      }
     }
-    if !batch.isEmpty { _ = send(batch) }
+  }
+
+  func read(host: String, start: Int, end: Int, send: ([String]) -> Bool) throws {
+    var cursor: Int? = start
+    while let first = cursor {
+      let batch = try page(host: host, start: first, end: end)
+      if !batch.lines.isEmpty && !send(batch.lines) { return }
+      cursor = batch.next
+    }
   }
 }
 

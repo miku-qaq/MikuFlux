@@ -62,7 +62,15 @@ private func privacy(_ file: URL) throws {
     let flags = try FileManager.default.attributesOfItem(atPath: file.deletingLastPathComponent().path)
     try check((flags[.posixPermissions] as? NSNumber)?.intValue == 0o700, "Directory should be private")
     let weird = "quote' OR 1=1 -- 节点"
-    let original = sample(epoch, host: weird)
+    var original = sample(epoch, host: weird)
+    var fixtures = original["processes"] as! [Row]
+    for i in fixtures.indices {
+        var observed = fixtures[i]["observation"] as! Row
+        observed.merge(["rank": 0, "world": 8, "runId": "00112233445566778899aabb", "phase": "backward",
+                        "step": 22, "logAt": epoch, "output": "file", "config": true, "activeLayer": 0] as Row) { _, v in v }
+        fixtures[i]["observation"] = observed
+    }
+    original["processes"] = fixtures
     try db.append(original)
     try db.append(sample(epoch + 2))
     try db.append(sample(epoch))
@@ -95,11 +103,30 @@ private func privacy(_ file: URL) throws {
     let savedJob=processes[0]["observation"] as? Row
     let foreign=processes[1]["observation"] as? Row
     try check(savedJob?["layers"] as? Int == 32 && savedJob?["sm"] as? Int == 0, "Missing observed data")
+    try check(savedJob?["runId"] as? String == "00112233445566778899aabb" && savedJob?["rank"] as? Int == 0 &&
+              savedJob?["config"] as? Bool == true && savedJob?["activeLayer"] as? Int == 0 &&
+              savedJob?["phase"] as? String == "backward", "Missing distributed job or logged phase")
+    try check(foreign?["runId"] == nil && foreign?["phase"] == nil, "Foreign distributed identity persisted")
     try check(foreign?["started"] as? Int == 124 && foreign?["layers"] == nil && foreign?["family"] == nil,
               "Foreign model data persisted")
     try check(processes[0]["pid"] as? Int == 42 && processes[0]["memory"] as? Int == 100, "Process metadata lost")
     try check((original["processes"] as? [Row])?.first?["command"] is String, "Append mutated the caller's sample")
     try check(device["util"] as? Int == 0 && device["temp"] is NSNull, "Null and zero must stay distinct")
+    var dispatch = original
+    dispatch["host"] = "dispatch"
+    for i in fixtures.indices {
+        var observed = fixtures[i]["observation"] as! Row
+        observed["phase"] = nil
+        observed["activeLayer"] = nil
+        observed["route"] = ["expert":5, "peer":1, "tokens":0]
+        fixtures[i]["observation"] = observed
+    }
+    dispatch["processes"] = fixtures
+    try db.append(dispatch)
+    let workers = try rows(db, "dispatch")[0]["processes"] as! [Row]
+    let route = (workers[0]["observation"] as? Row)?["route"] as? [String:Int]
+    try check(route == ["expert":5, "peer":1, "tokens":0], "MoE dispatch did not round trip")
+    try check((workers[1]["observation"] as? Row)?["route"] == nil, "Foreign dispatch persisted")
     var unknown = sample(epoch + 4)
     unknown["processes"] = NSNull()
     try db.append(unknown)
@@ -138,6 +165,24 @@ private func retention(_ file: URL) throws {
     try db.configure(hours: 9999, megabytes: 32, now: epoch + 720 * hour + 1)
     try check(try timestamps(db) == [epoch + 15_001], "Upper retention clamp")
     print("✓ Time retention, exact cutoff, configuration limits and periodic multi-host cleanup")
+}
+
+private func paging(_ file: URL) throws {
+    let db = try Store(url: file)
+    for i in 0..<1025 {
+        try db.append(sample(epoch + i * 2))
+    }
+    let first = try db.page(host: "a", start: epoch, end: epoch + 2048)
+    try check(first.lines.count == 512 && first.next == epoch + 1024, "First page cursor")
+    // A writer may append to the same database between two pages.
+    try db.append(sample(epoch + 2049))
+    try db.append(sample(epoch + 1024, host: "b"))
+    let middle = try db.page(host: "a", start: first.next!, end: epoch + 2048)
+    try check(middle.lines.count == 512 && middle.next == epoch + 2048, "Second page cursor")
+    let last = try db.page(host: "a", start: middle.next!, end: epoch + 2048)
+    try check(last.lines.count == 1 && last.next == nil, "Inclusive end across pages")
+    try check(try timestamps(db) == (0...1024).map { epoch + 2 * $0 } + [epoch + 2049], "Lost or duplicated row")
+    print("✓ Indexed history pages with interleaved writes and a fixed end")
 }
 
 private func capacity(_ file: URL) throws {
@@ -216,17 +261,65 @@ private func recordingWindows(_ file: URL) throws {
     print("✓ Recording pagination, host isolation, gaps and frame bounds")
 }
 
+// A day of timestamps, accelerated. No SSH, wall-clock endurance or GPU work.
+private func dayReplay(_ file: URL) throws {
+    let count = 86_400
+    let hosts = ["alpha.invalid", "beta.invalid"]
+    let finish = epoch + (count - 1) * 1000
+    let start = Date()
+    do {
+        let db = try Store(url: file)
+        try db.configure(hours: 24, megabytes: 384, now: epoch)
+        for i in 0..<count {
+            try autoreleasepool {
+                for host in hosts {
+                    try db.append(sample(epoch + i * 1000, host: host))
+                }
+            }
+        }
+    }
+    let written = Date()
+    let db = try Store(url: file)
+    var pages = 0
+    for host in hosts {
+        var cursor: Int? = epoch
+        var seen = 0
+        while let first = cursor {
+            try autoreleasepool {
+                let page = try db.page(host: host, start: first, end: finish)
+                try check(!page.lines.isEmpty && page.lines.count <= 512, "Page count")
+                for text in page.lines {
+                    let row = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? Row
+                    try check(row?["host"] as? String == host && row?["ts"] as? Int == epoch + seen * 1000,
+                              "Lost or misplaced sample")
+                    seen += 1
+                }
+                pages += 1
+                cursor = page.next
+            }
+        }
+        try check(seen == count, "Incorrect day count")
+    }
+    print("✓ Accelerated two-host day, \(count * hosts.count) samples, \(pages) pages, \(try occupied(file)) bytes")
+    print("Write \(written.timeIntervalSince(start)) s · read/decode \(Date().timeIntervalSince(written)) s")
+}
+
 @main struct StoreTests {
     static func main() {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         do {
             defer { try? FileManager.default.removeItem(at: root) }
+            if ProcessInfo.processInfo.environment["MF_STORE_DAY"] == "1" {
+                try dayReplay(root.appendingPathComponent("day/data.sqlite"))
+                return
+            }
             let file = root.appendingPathComponent("privacy/data.sqlite")
             try privacy(file)
             try check(try timestamps(Store(url: file)) == [epoch, epoch + 1, epoch + 2, epoch + 4, epoch + 5], "Reopen lost rows")
             print("✓ Reopening an existing history")
             try retention(root.appendingPathComponent("retention/data.sqlite"))
             try recordingWindows(root.appendingPathComponent("recordings/data.sqlite"))
+            try paging(root.appendingPathComponent("paging/data.sqlite"))
             try capacity(root.appendingPathComponent("capacity/data.sqlite"))
         } catch {
             FileHandle.standardError.write(Data("Test failed: \(error)\n".utf8))

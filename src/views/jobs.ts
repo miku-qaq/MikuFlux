@@ -40,6 +40,7 @@ export function jobsAt(s?: Sample): Job[] {
 export function priority({ observation: o, process: p }: Job) {
   if (o.scope === 'owner' && o.step != null) return 5
   if (o.scope === 'owner' && (o.family || o.layers || o.launcher)) return 4
+  if (o.scope === 'owner' && o.rank != null && o.world && o.runId) return 4
   if (p.framework && o.scope === 'owner') return 3
   if (p.framework === 'pytorch-autograd') return 2
   return p.framework ? 1 : 0
@@ -52,6 +53,7 @@ export interface Point {
   loss?: number
   step?: number
   logAt?: number
+  record?: { step: number; phase: NonNullable<Observation['phase']>; ordinal?: number }
   cpu?: number
 }
 
@@ -63,18 +65,22 @@ export function recentJob(history: Sample[], current: Sample, job: Job) {
   for (let i = history.length - 1; i >= 0; i--) {
     const s = history[i]
     if (s.ts >= current.ts) continue
-    if (s.ts < from) break
+    // Seed deduplication with the preceding poll. A stale log must not
+    // appear to advance by one second when the left edge slides.
+    if (s.ts < from - 15000) break
     if (s.host !== current.host || s.demo) continue
     const gpu = s.gpus.find((g) => g.index === job.gpu.index)
     if (!gpu) continue
     const found = s.processes?.filter((p) => p.pid === job.process.pid && p.gpu === gpu.index)
     if (found?.length !== 1 || !found[0].observation || jobKey(s, found[0], gpu) !== job.key) continue
     entries.push({ ts: s.ts, observation: found[0].observation })
+    if (s.ts < from) break
   }
   entries.reverse()
   entries.push({ ts: current.ts, observation: job.observation })
   let hasLoss = false
   let lastSM: number | undefined, lastStep: number | undefined
+  let lastRecord: Point['record']
   const points: Point[] = []
   for (const { ts, observation: o } of entries) {
     const p: Point = { ts, cpu: o.cpu }
@@ -84,19 +90,36 @@ export function recentJob(history: Sample[], current: Sample, job: Job) {
       lastSM = o.smAt
     }
     if (o.scope === 'owner' && o.step != null && (o.step !== lastStep || (!hasLoss && o.loss != null))) {
-      if (lastStep != null && o.step < lastStep)
+      if (lastStep != null && o.step < lastStep) {
+        lastRecord = undefined
         for (const point of points) {
           delete point.loss
           delete point.step
           delete point.logAt
+          delete point.record
         }
+      }
       p.loss = o.loss
       p.step = o.step
       p.logAt = o.logAt
       hasLoss = o.loss != null
       lastStep = o.step
     }
-    points.push(p)
+    if (o.scope === 'owner' && o.step != null && o.logAt != null && o.phase) {
+      const ordinal =
+        o.phase !== 'optimizer' &&
+        o.activeLayer != null &&
+        Number.isSafeInteger(o.activeLayer) &&
+        o.activeLayer >= 0 &&
+        o.activeLayer < (o.layers ?? 65536)
+          ? o.activeLayer + 1
+          : undefined
+      if (lastRecord?.step !== o.step || lastRecord.phase !== o.phase || lastRecord.ordinal !== ordinal) {
+        lastRecord = { step: o.step, phase: o.phase, ordinal }
+        p.record = lastRecord
+      }
+    }
+    if (ts >= from) points.push(p)
   }
   return points
 }

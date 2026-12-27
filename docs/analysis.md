@@ -52,7 +52,7 @@
 
 - **本机训练 3 步** 在桌面版直接执行 [Swift 模型](../native/Training.swift)。用固定文本循环取 65 个字符，前 64 个作输入，目标向后错开一位。单层 Transformer 使用宽度 32 的单头因果注意力、位置嵌入、残差、无仿射参数的 LayerNorm 和宽度 64 的 tanh 前馈层，共 11,584 个参数。在同一序列上完成三步手动求导和 Adam 更新。每次点击从相同初始权重重新开始。界面显示每步更新前的平均交叉熵，不能据此推断泛化或收敛。
 - **回放双进程分布式训练** 提供「回放 MoE」「张量并行」「流水线并行」三份录制。每份都来自同一台 Mac 上两个 CPU 进程通过 Gloo 训练的记录，包含预热后的三步。载入后可用「分布式实测」切换文件。回放时不会重新启动训练。
-- **导入 Trace** 接收 PyTorch Profiler 或 Chrome Trace 的 `.json`、逐行事件 `.jsonl` 和含受支持 TrackEvent 区间的 Perfetto 文件 `.pftrace`、`.perfetto-trace`。这些格式都支持外层 gzip 压缩，保留原扩展名再加 `.gz`。选择或拖入最多 16 份文件。原文件总大小和解压后总大小各限 96 MiB。展开「文件对比」可按独立时间轴比较 Rank、设备、有效事件数、时长与通信重叠率。切换文件会重置筛选和回放位置。跨文件时钟没有对齐，不合并统计。
+- **导入 Trace** 接收 PyTorch Profiler 或 Chrome Trace 的 `.json`、逐行事件 `.jsonl`、Nsight Systems GPU 时间线 `.csv` 和含受支持 TrackEvent 区间的 Perfetto 文件 `.pftrace`、`.perfetto-trace`。这些格式都支持外层 gzip 压缩，保留原扩展名再加 `.gz`。选择或拖入最多 16 份文件。原文件总大小和解压后总大小各限 96 MiB。展开「文件对比」可按独立时间轴比较 Rank、设备、有效事件数、时长与通信重叠率。切换文件会重置筛选和回放位置。跨文件时钟没有对齐，不合并统计。
 
 本机训练在后台队列运行，用单调时钟记录每个区间。事件的 PID 和 TID 为文件内的逻辑泳道编号。测量包括首次运行、内存分配及嵌套计时开销，不能直接相加当作总耗时。点击「导出训练记录」可保存含参数规模、损失及 Chrome Trace 事件的 JSON。重新导入时按通用算子记录分析。普通监控不会启动本机训练或远端分析器。
 
@@ -124,6 +124,18 @@ JSON 导入器 `src/views/traceParser.ts` 接受事件数组或含 traceEvents �
 Perfetto 二进制导入器 `src/views/perfetto.ts` 支持单机、同一可用时钟域内的部分 TrackEvent。按写入序列和轨道 UUID 配对正确嵌套的 begin / end，名称和类别可直接写入或引用驻留字符串。有效命名区间换算为微秒后进入同一回放流程。支持文件外层 gzip，遇到包内压缩子流或来自多个时钟域的完整区间会拒绝导入。只有计数器、瞬时事件或系统调度信息的文件无法生成区间回放。适用范围、容量限制与验证方法见 [Perfetto 二进制训练回放](perfetto.md)。
 
 名称归类覆盖 GEMM、Attention、All-Reduce、All-Gather、Reduce-Scatter、All-to-All、Send/Receive 和显式阶段名称。未识别的事件仍保留原名。名称归类存在漏识别与误识别的可能，结论应与原始事件核对。不会凭空白推断流水线气泡，不会凭集合通信名称推断 Ring 或其他算法。
+
+### Nsight Systems GPU 时间线
+
+已有 Nsight Systems 报告时，可以导入 `cuda_gpu_trace` 生成的 CSV。在已有 Nsight Systems 的分析机器上运行以下导出命令，再把生成的 `report_cuda_gpu_trace.csv` 拖到「训练追踪」。导出工具可能在报告旁生成 SQLite 文件。详见 NVIDIA 的[命令行示例](https://docs.nvidia.com/nsight-systems/UserGuide/index.html)和[报告字段说明](https://docs.nvidia.com/nsight-systems/AnalysisGuide/index.html)。
+
+```sh
+nsys stats --report cuda_gpu_trace --format csv --output . report.nsys-rep
+```
+
+- 支持 CSV 及 CSV.GZ。首个非空行须为列名，Start 和 Duration 要标明 ns、us、µs、ms 或 s。需要 Name、Device、Ctx、Strm、GrdX 和 BlkX 列。一行对应一个事件，支持带逗号或双引号的模板名，不支持跨行字段。坏行计入跳过数，重复表头则拒绝整个文件以免串用时钟或单位。
+- 只在网格与线程块的 X 维度均为正数时标记 kernel。设备、上下文和 Stream 保持原有标识。只有上下文编号时不填 PID，不据此计算进程内通信重叠。名称匹配 NCCL 操作不等于测到网络字节数。
+- JSONL 与 CSV 均流式解码，按行生成事件，不同时保存全文和原始对象数组。回放仍在内存中保存归一化区间。普通 JSON 和 Perfetto 仍需完整解析。此入口不附加到服务器进程，也不启动采集。
 
 ### 通信重叠率
 

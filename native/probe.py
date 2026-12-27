@@ -192,7 +192,7 @@ def _regular_log(meta, uid):
             and not meta.st_mode & 0o022)
 
 
-def _output(folder, number, uid):
+def _output(folder, number, uid, rank=None, world=None):
     path = "fd/%d" % number
     meta = os.stat(path, dir_fd=folder)
     if stat.S_ISFIFO(meta.st_mode):
@@ -234,7 +234,7 @@ def _output(folder, number, uid):
             data = data.partition(b"\n")[2]
         # Only complete lines. Retain the final LF expected by the parser.
         data = data[:data.rfind(b"\n") + 1]
-        result = observation_log(data) if data and b"\0" not in data else {}
+        result = observation_log(data, rank, world) if data and b"\0" not in data else {}
         if "step" in result and before.st_mtime_ns > 0:
             result["logAt"] = before.st_mtime_ns // 1_000_000
             return "file", result
@@ -265,7 +265,7 @@ def owner_observation(pid, started):
                 if not _same_owner(folder, pid, started, uid):
                     return {}
                 try:
-                    kind, values = _output(folder, number, uid)
+                    kind, values = _output(folder, number, uid, result.get("rank"), result.get("world"))
                     outputs.add(kind)
                     if values.get("logAt", 0) > latest.get("logAt", 0):
                         latest = values
@@ -273,7 +273,15 @@ def owner_observation(pid, started):
                     continue
             if not _same_owner(folder, pid, started, uid):
                 return {}
+            # The parser may have found a complete configuration dump in
+            # *this* log tail. Fold only validated, missing fields into the
+            # command hints and never transmit its original structure.
+            config = latest.pop("config", None)
+            if config:
+                result = observation_args(data, config)
             result.update(latest)
+            if result.get("activeLayer", -1) >= result.get("layers", 65536):
+                result.pop("activeLayer", None)
             result["output"] = next((x for x in ("file", "pipe", "tty") if x in outputs), "unavailable")
             return result
         finally:
@@ -613,7 +621,7 @@ class SystemProvider:
 
 
 def parse_topology(text):
-    columns, links = [], []
+    columns, rows = {}, {}
     # Some driver versions underline the header even without a pseudo-terminal.
     clean = re.sub(r"\x1b\[[0-9;]*m", "", text or "")
     for row in clean.splitlines():
@@ -622,14 +630,25 @@ def parse_topology(text):
             continue
         if not columns:
             # Each GPU column retains its actual position among NIC columns.
-            columns = [(i, int(name[3:])) for i, name in enumerate(values, 1)
-                       if re.fullmatch(r"GPU\d+", name)]
+            for i, name in enumerate(values, 1):
+                if re.fullmatch(r"GPU\d+", name):
+                    index = int(name[3:])
+                    if index in columns:
+                        return []
+                    columns[index] = i
             continue
         index = int(values[0][3:])
-        for i, peer in columns:
-            if i < len(values) and peer > index and re.fullmatch(r"NV\d+|PIX|PXB|PHB|NODE|SYS|SOC", values[i]):
-                links.append({"from": index, "to": peer, "kind": values[i]})
-    return links
+        if index not in columns:
+            continue
+        if index in rows or value_at(values, columns[index]) != "X":
+            rows[index] = {}
+            continue
+        rows[index] = {peer: values[i] for peer, i in columns.items()
+                       if i < len(values) and re.fullmatch(r"NV[1-9]\d*|PIX|PXB|PHB|NODE|SYS|SOC", values[i])}
+    # A truncated, shifted or asymmetric matrix cannot establish the link.
+    return [{"from": index, "to": peer, "kind": kind}
+            for index, row in rows.items() for peer, kind in row.items()
+            if peer > index and rows.get(peer, {}).get(index) == kind]
 
 
 def parse_dmon(text):
@@ -662,7 +681,7 @@ def parse_dmon(text):
 
 
 def parse_nvlink(text):
-    index, counters = None, {}
+    index, counters, ambiguous = None, {}, set()
     for line in (text or "").splitlines():
         gpu = re.match(r"\s*GPU\s*(\d+)\s*:", line)
         if gpu:
@@ -675,8 +694,14 @@ def parse_nvlink(text):
             # Match cumulative payload only. Never differentiate an existing rate.
             pattern = r"\bData\s+(Tx|Rx):\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\s+KiB(?=\s*(?:$|,|Data\b))"
             for field in re.finditer(pattern, line, re.I):
-                value = int(field.group(2).replace(",", ""))
-                counters.setdefault((index, field.group(1).lower()), {})[int(lane.group(1))] = value
+                raw = field.group(2).replace(",", "")
+                key, port = (index, field.group(1).lower()), int(lane.group(1))
+                if (key in ambiguous or port in counters.get(key, {}) or len(raw) > 20
+                        or int(raw) >= 2 ** 64 - 1):
+                    ambiguous.add(key)
+                    counters.pop(key, None)
+                    continue
+                counters.setdefault(key, {})[port] = int(raw)
     return counters
 
 
@@ -701,7 +726,11 @@ class NVLink:
         before = self.previous if 0 < elapsed <= 25 else {}
         prior_remote, self.remote = self.remote, {}
         self.previous, self.last = counters, now
-        by_bus = {pci_id(g["bus"]): g["index"] for g in devices if pci_id(g["bus"])}
+        by_bus = {}
+        for gpu in devices:
+            bus = pci_id(gpu["bus"])
+            if bus:
+                by_bus[bus] = gpu["index"] if bus not in by_bus else None
         endpoints = {link[k] for link in links if re.fullmatch(r"NV\d+", link["kind"]) for k in ("from", "to")}
         for gpu in devices:
             index = gpu["index"]
@@ -711,7 +740,7 @@ class NVLink:
             if nvml and index in endpoints:
                 for lane in counters.get((index, "tx"), {}):
                     bus = pci_id(nvml.remote_bus(index, lane))
-                    if bus in by_bus:
+                    if by_bus.get(bus) is not None:
                         self.remote[(index, lane)] = by_bus[bus]
         # Never infer a point-to-point rate from a topology row. Require both
         # endpoints' remote PCI IDs to agree, ruling out unmapped NVSwitch hops.
@@ -798,7 +827,7 @@ class NVML:
             mig = get("MigMode")
             gpu.update(
                 uuid=label(get("UUID")), bus=label(getattr(get("PciInfo"), "busId", None)),
-                mig=("Enabled" if mig[0] else "Disabled") if mig else None,
+                mig={0: "Disabled", 1: "Enabled"}.get(mig[0]) if mig else None,
                 util=percent(getattr(util, "gpu", None)), memUtil=percent(getattr(util, "memory", None)),
                 memUsed=number(getattr(memory, "used", None), MIB), memTotal=number(getattr(memory, "total", None), MIB),
                 temp=number(optional("Temperature", "NVML_TEMPERATURE_GPU")),
@@ -812,10 +841,14 @@ class NVML:
             running = get("ComputeRunningProcesses")
             if running is None:
                 complete = False
+            seen = set()
             for p in running or []:
-                if not isinstance(getattr(p, "pid", None), int) or p.pid <= 0:
+                # Several MIG instances can report the same PID. Without
+                # instance identity their per-instance measurements collide.
+                if type(getattr(p, "pid", None)) is not int or p.pid <= 0 or p.pid in seen:
                     complete = False
                     continue
+                seen.add(p.pid)
                 processes.append(process(index, int(p.pid), number(getattr(p, "usedGpuMemory", None), MIB),
                                          self.call("SystemGetProcessName", int(p.pid))))
         return gpus, processes if complete else None
@@ -842,7 +875,7 @@ def parse_gpu(text, query):
         gpu = device(int(values["index"]), label(values["name"]), "NVIDIA")
         gpu.update(uuid=label(values.get("uuid")), bus=label(values.get("pci.bus_id")),
                    pcie=pcie(values.get("pcie.link.gen.current"), values.get("pcie.link.width.current")),
-                   mig=label(values.get("mig.mode.current")))
+                   mig={"enabled": "Enabled", "disabled": "Disabled"}.get(values.get("mig.mode.current", "").lower()))
         for field, raw in [("util", "utilization.gpu"), ("memUtil", "utilization.memory"),
                            ("memUsed", "memory.used"), ("memTotal", "memory.total"),
                            ("power", "power.draw"), ("powerLimit", "power.limit"),
@@ -857,15 +890,16 @@ def parse_processes(text, devices, has_memory=True):
     lookup = {g["uuid"]: g["index"] for g in devices if g["uuid"]}
     if text is None or len(lookup) != len(devices):
         return None
-    processes = []
+    processes, seen = [], set()
     for row in csv.reader(text.splitlines(), skipinitialspace=True):
         if not row or (len(row) == 1 and not row[0].strip()):
             continue
         name_column = 3 if has_memory else 2
         if (len(row) <= name_column or row[0] not in lookup or not row[1].isdigit()
-                or int(row[1]) <= 0):
+                or int(row[1]) <= 0 or (row[0], int(row[1])) in seen):
             # In particular, never turn unmatched MIG process rows into idle.
             return None
+        seen.add((row[0], int(row[1])))
         memory = number(row[2]) if has_memory else None
         processes.append(process(lookup[row[0]], int(row[1]), memory, ",".join(row[name_column:])))
     return processes
@@ -1082,52 +1116,90 @@ class NvidiaProvider(DeviceProvider):
             self.nvml = None
 
 
+def _ascend_chip(gpu, header, values):
+    # Align scalar and used/total cells with their headers. Preserve N/A as
+    # a cell, even between two numeric fields. Never take the last pair by
+    # position: some layouts put general Memory-Usage after HBM-Usage.
+    cells = re.sub(r"\s*/\s*", "/", values).split()
+    if not header or not cells:
+        return
+    if header[0] == "aicore(%)" and "/" not in cells[0]:
+        gpu["util"] = percent(cells[0])
+    if len(header) != len(cells):
+        return
+    hbm = [v for k, v in zip(header, cells) if k in ("hbm-usage(mb)", "hbm-usage(mib)")]
+    if len(hbm) != 1:
+        return
+    pair = re.fullmatch(r"([0-9]{1,10})/([0-9]{1,10})", hbm[0])
+    if pair and 0 <= int(pair[1]) <= int(pair[2]) and int(pair[2]) > 0:
+        gpu.update(memUsed=number(pair[1]), memTotal=number(pair[2]))
+
+
 def parse_ascend(text):
     """Read the two-row 910A/B table, using HBM, never Hugepages or host RAM."""
-    devices, processes, seen, bad = [], [], set(), False
+    devices, records, chips = [], [], {}
+    seen, idle, assignments = set(), set(), set()
+    indices, duplicate = set(), set()
     pending = None
-    has_hbm = has_memory = in_processes = False
+    header = []
+    bad = in_processes = process_mb = False
     for line in (text or "").splitlines():
         if "|" not in line:
             continue
         cols = [c.strip() for c in line.strip().strip("|").split("|")]
-        if "HBM-Usage" in line:
-            has_hbm = True
-        if "Memory-Usage" in line:
-            has_memory = True
-        if "process id" in line.lower():
+        if len(cols) == 4 and re.fullmatch(r"process\s+id", cols[1], re.I):
             in_processes = True
+            process_mb = bool(re.fullmatch(r"process\s+memory\s*\(Mi?B\)", cols[3], re.I))
             continue
         if in_processes:
-            empty = re.search(r"No running processes found in NPU\s+(\d+)", line, re.I)
+            empty = re.fullmatch(r"No running processes found in NPU\s+(\d+)\.?", cols[0], re.I)
+            slot = re.fullmatch(r"(\d+)(?:\s+(\d+))?", cols[0])
             if empty:
-                seen.add(int(empty[1]))
-            elif len(cols) == 4 and cols[0].split() and cols[0].split()[0].isdigit() and cols[1].isdigit():
-                index = int(cols[0].split()[0])
+                index = int(empty[1])
+                if index in seen or any(cols[1:]):
+                    bad = True
+                idle.add(index)
                 seen.add(index)
-                processes.append(process(index, int(cols[1]), number(cols[3]), cols[2]))
+            elif len(cols) == 4 and slot and cols[1].isdigit():
+                index, pid = int(slot[1]), int(cols[1])
+                if (index in idle or pid <= 0 or (index, pid) in assignments
+                        or (slot[2] is not None and chips.get(index) != int(slot[2]))):
+                    bad = True
+                seen.add(index)
+                assignments.add((index, pid))
+                records.append((index, pid, number(cols[3]) if process_mb else None, cols[2]))
             elif any(cols):
                 bad = True
             continue
         if len(cols) != 3:
+            pending = None
+            continue
+        if cols[0].lower() == "chip":
+            header = re.sub(r"\s+\(", "(", cols[2].lower()).split()
+            pending = None
             continue
         model = re.match(r"^(\d+)\s+(?:Ascend\s*)?(910[\w-]*)$", cols[0], re.I)
         fields = cols[2].split()
         if model:
-            pending = device(int(model[1]), "Ascend " + model[2], "Ascend")
+            index = int(model[1])
+            if index in indices:
+                duplicate.add(index)
+                pending = None
+                continue
+            indices.add(index)
+            pending = device(index, "Ascend " + model[2], "Ascend")
             pending.update(power=number(value_at(fields, 0)), temp=number(value_at(fields, 1)))
             devices.append(pending)
-        elif pending and cols[0].isdigit() and (pci_id(cols[1]) or label(cols[1]) is None):
-            pending.update(bus=label(cols[1]), util=number(value_at(fields, 0)))
-            pairs = re.findall(r"(\d+)\s*/\s*(\d+)", cols[2])
-            if has_hbm and len(pairs) >= (2 if has_memory else 1):
-                # Only accept a final HBM pair. A trailing N/A is not 0 MiB.
-                hbm = re.search(r"(\d+)\s*/\s*(\d+)\s*$", cols[2])
-                if hbm and int(hbm[2]) > 0:
-                    pending.update(memUsed=number(hbm[1]), memTotal=number(hbm[2]))
+        else:
+            if pending and cols[0].isdigit() and (pci_id(cols[1]) or label(cols[1]) is None):
+                chips[pending["index"]] = int(cols[0])
+                pending["bus"] = label(cols[1])
+                _ascend_chip(pending, header, cols[2])
+            # Never let an unrecognised board lend its chip to a previous one.
             pending = None
-    complete = in_processes and not bad and seen == {d["index"] for d in devices}
-    return devices, processes if complete else None
+    devices = [g for g in devices if g["index"] not in duplicate]
+    complete = in_processes and not bad and not duplicate and seen == indices and bool(devices)
+    return devices, [process(*record) for record in records] if complete else None
 
 
 class AscendProvider(DeviceProvider):

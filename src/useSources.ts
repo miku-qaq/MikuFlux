@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { demoSample, servers, type Scenario } from './demo'
 import { message, Watcher, type Alarm, type Rules } from './alerts'
 import { send, type Event, type Clip } from './desktop'
-import { append, merge } from './model'
+import { append, merge, nearestBefore } from './model'
 import type { Lang, Host, Sample } from './types'
 
 interface Options {
@@ -142,7 +142,7 @@ export function useSources(options: Options) {
             sample: s,
             error: undefined,
             reason: undefined,
-            rows: append(h.rows, s, Math.max(900000, o.range * 1000)),
+            rows: append(h.rows, s, s.host === o.host && !o.clip ? Math.max(900000, o.range * 1000) : 900000),
           }))
           break
         }
@@ -164,6 +164,16 @@ export function useSources(options: Options) {
         case 'history':
           if (e.id !== pending.current.id || o.demo || o.host !== e.host || pending.current.clip !== o.clip)
             return
+          if (e.failed) {
+            pending.current = { id: e.id + 1, rows: [] }
+            setLoading(false)
+            o.warn(
+              o.lang === 'zh'
+                ? '历史读取中断，已丢弃未完成的数据。请重新选择时间区间。'
+                : 'History interrupted. Incomplete data discarded. Select the range again.',
+            )
+            return
+          }
           if (e.lines) {
             for (const line of e.lines) {
               // A damaged local database row must not suppress the rest of a recording.
@@ -185,7 +195,7 @@ export function useSources(options: Options) {
           }
           if (e.done) {
             const rows = pending.current.rows
-            pending.current.rows = []
+            pending.current = { id: e.id + 1, rows: [] }
             if (o.clip) {
               // Live samples can continue to arrive without trimming or extending an open clip.
               setArchive({ clip: o.clip, rows: merge([], rows, o.clip.start) })
@@ -239,6 +249,21 @@ export function useSources(options: Options) {
   useEffect(() => {
     pending.current = { id: pending.current.id + 1, rows: [], clip }
     setArchive(undefined)
+    // A 24-hour view belongs to the focused host only. Retain the normal
+    // live buffer elsewhere, including previously inspected offline hosts.
+    setFleet((old) => {
+      let next = old
+      for (const h of Object.values(old)) {
+        if (h.name === host && !clip && !demo) continue
+        const last = h.rows.at(-1)
+        if (!last) continue
+        const cut = nearestBefore(h.rows, last.ts - 900000)
+        if (cut < 0) continue
+        if (next === old) next = { ...old }
+        next[h.name] = { ...h, rows: h.rows.slice(cut + 1) }
+      }
+      return next
+    })
     if (!host || demo) {
       send('cancelHistory')
       setLoading(false)

@@ -113,6 +113,21 @@ class NvidiaTests(unittest.TestCase):
             self.assertIsNone(processes[0]['memory'])
             self.assertEqual(links, [])
             self.assertEqual(n.source, "NVML")
+            # An absent current MIG mode is not evidence of Disabled.
+            n.nvml.n.nvmlDeviceGetMigMode = lambda _: (None, 0)
+            n.nvml.n.nvmlDeviceGetComputeRunningProcesses = lambda _: [Record(pid=42), Record(pid=42)]
+            with patch.object(probe, "process", return_value={}):
+                devices, workers = n.nvml.sample()
+            self.assertIsNone(devices[0]["mig"])
+            self.assertIsNone(workers)
+
+    def test_mig_mode_and_duplicate_parent_assignments(self):
+        devices = probe.parse_gpu(FULL_ROW.replace("Disabled", "enabled"), probe.QUERIES[0])
+        self.assertEqual(devices[0]["mig"], "Enabled")
+        self.assertIsNone(probe.parse_gpu(FULL_ROW.replace("Disabled", "unknown"), probe.QUERIES[0])[0]["mig"])
+        with patch.object(probe, "process", return_value={}):
+            rows = "GPU-fake2,42,123,train\nGPU-fake2,42,456,train"
+            self.assertIsNone(probe.parse_processes(rows, devices))
 
     def test_underlined_phb_header(self):
         text = "\t\x1b[4mGPU0 GPU1 GPU2 GPU3 CPU Affinity\x1b[0m\n"
@@ -127,6 +142,30 @@ class NvidiaTests(unittest.TestCase):
         self.assertEqual(links, [{"from": 0, "to": 1, "kind": "NV2"}, {"from": 0, "to": 2, "kind": "SYS"},
                                  {"from": 1, "to": 2, "kind": "PHB"}])
         self.assertEqual(probe.parse_topology(None), [])
+
+    def test_topology_requires_unambiguous_matrix_and_matching_reverse(self):
+        pair = "GPU0 NIC0 GPU2 CPU Affinity\nGPU0 X PIX NV2 0-7\nGPU2 NV2 SYS X 0-7"
+        self.assertEqual(probe.parse_topology(pair), [{"from": 0, "to": 2, "kind": "NV2"}])
+        for text in (pair.split("\nGPU2")[0], pair.replace("GPU2 NV2", "GPU2 SYS"),
+                     pair.replace("GPU2 NV2 SYS", "GPU2 NV2"), pair.replace("NV2", "NV0"),
+                     pair.replace("NIC0", "GPU0"), pair + "\nGPU2 NV2 SYS X 0-7"):
+            self.assertEqual(probe.parse_topology(text), [])
+
+    def test_ambiguous_counters_and_bus_do_not_create_false_flow(self):
+        raw = ("GPU 0: fixture\n Link 0: Data Tx: 1 KiB, Data Rx: 12 KiB\n"
+               " Link 0: Data Tx: 2 KiB\n Link 1: Data Tx: 3 KiB\n"
+               "GPU 1: fixture\n Link 0: Data Rx: 18446744073709551615 KiB\n")
+        self.assertEqual(probe.parse_nvlink(raw), {(0, "rx"): {0:12}})
+        cards = [probe.device(i, "fake", "NVIDIA") for i in range(3)]
+        cards[0]["bus"], cards[1]["bus"], cards[2]["bus"] = "0000:01:00.0", "0000:02:00.0", "00000000:02:00.0"
+        meter = probe.NVLink()
+        link = {"from":0, "to":2, "kind":"NV1"}
+        mapper = Record(remote_bus=lambda i, _: cards[2-i]["bus"])
+        for now in (1,2):
+            meter.update(cards, [link], mapper, now, {(i,"tx"):{0:now*1000} for i in (0,2)})
+        self.assertEqual(cards[0]["nvTx"], 1.024)
+        self.assertNotIn("forward", link)
+        self.assertNotIn("reverse", link)
 
     def test_nvlink_rates(self):
         counters = probe.parse_nvlink("GPU 0: synthetic\n Link 0: Data Tx: 1,000 KiB\n Link 0: Data Rx: 2 KiB")
@@ -410,6 +449,43 @@ class AscendTests(unittest.TestCase):
         self.assertIsNone(gpus[1]["memUsed"])
         self.assertIsNone(procs)
         self.assertEqual(probe.parse_ascend(None), ([], None))
+
+    def test_hbm_by_header_with_swapped_or_missing_fields(self):
+        old = "Memory-Usage(MB) HBM-Usage(MB)"
+        changed = NPU.replace(old, "HBM-Usage (MiB) Memory-Usage(MB)").replace("101 / 512  1234 / 32768",
+                                                                            "1234 / 32768  101 / 512")
+        gpu = probe.parse_ascend(changed)[0][0]
+        self.assertEqual((gpu["memUsed"],gpu["memTotal"]), (1234,32768))
+        for text in (NPU.replace("101 / 512", "N/A"), NPU.replace(old,"HBM-Usage(MB)").replace("101 / 512","")):
+            self.assertEqual(probe.parse_ascend(text)[0][0]["memUsed"], 1234)
+        for text in (NPU.replace("1234 / 32768", "-1 / 32768"), NPU.replace("1234 / 32768", "99999 / 32768"),
+                     NPU.replace("1234 / 32768", "0 / 0"), NPU.replace("1234 / 32768", ""),
+                     NPU.replace("HBM-Usage(MB)", "HBM-Usage(GB)"), NPU.replace("1234 / 32768", "N/A")):
+            gpu = probe.parse_ascend(text)[0][0]
+            self.assertIsNone(gpu["memUsed"])
+            self.assertIsNone(gpu["memTotal"])
+        self.assertIsNone(probe.parse_ascend(NPU.replace("12 101", "101 101"))[0][0]["util"])
+        self.assertEqual(probe.parse_ascend(NPU.replace("12 101", "0 101"))[0][0]["util"], 0)
+
+    def test_incomplete_chip_rows_never_cross_devices(self):
+        text = NPU.replace("| 0 | 0000:03:00.0", "| 2 310B | OK | 25 32 0 / 0 |\n| 0 | 0000:03:00.0")
+        gpus, _ = probe.parse_ascend(text)
+        self.assertIsNone(gpus[0]["bus"])
+        self.assertIsNone(gpus[0]["util"])
+        self.assertEqual(gpus[1]["memUsed"], 5678)
+        gpus, procs = probe.parse_ascend(NPU.replace("4 910B3", "0 910B3"))
+        self.assertEqual(gpus, [])
+        self.assertIsNone(procs)
+
+    def test_process_chip_or_coverage_conflict_is_unknown(self):
+        for text in (NPU.replace("4 0 |", "4 1 |"), NPU.replace("4 0 |", "4 X |"),
+                     NPU + "| No running processes found in NPU 4 |\n", NPU.replace("99999999", "0"),
+                     NPU + "| 4 0 | 99999999 | train | 9876 |\n"):
+            with patch.object(probe, "process") as identify:
+                self.assertIsNone(probe.parse_ascend(text)[1])
+                identify.assert_not_called()
+        _, workers = probe.parse_ascend(NPU.replace("memory(MB)", "memory(KB)"))
+        self.assertIsNone(workers[0]["memory"])
 
 
 class FrameworkTests(unittest.TestCase):
@@ -715,13 +791,57 @@ class ObservationTests(unittest.TestCase):
             self.assertEqual(result,dict(launcher="Megatron",family="GPT",layers=32,
                                          output="file",step=11,logAt=180,loss=1.2))
             data.assert_called_once_with(9,"cmdline",16384)
-            self.assertEqual(output.call_args_list, [call(9,1,self.uid),call(9,2,self.uid)])
+            self.assertEqual(output.call_args_list, [call(9,1,self.uid,None,None),call(9,2,self.uid,None,None)])
             verify.side_effect = [True,True,True,False]
             output.side_effect = [("pipe",{}),("tty",{})]
             self.assertEqual(probe.owner_observation(42,111), {})
         with patch.object(probe.os,"open",return_value=9), patch.object(probe.os,"close"), \
              patch.object(probe.os,"read",side_effect=[b"x"*16384,b"\0"]):
             self.assertEqual(probe._proc_bytes(9, "cmdline", 16384), b"")
+
+    def test_config_and_phase_on_same_owner_output_only(self):
+        args = (b"python\0train_uniap.py\0--rank=1\0--world_size=2\0"
+                b"--rdzv-id=private-experiment-2026\0--num-layers=32\0")
+        log = (b'model_config = {"model_type":"qwen2","num_hidden_layers":32,'
+               b'"hidden_size":4096,"token":"private-key","rank":0}\n'
+               b'[rank1]: step=8 | phase=backward | layer_idx=31\n')
+        with patch.object(probe.os,"open",return_value=9), patch.object(probe.os,"close"), \
+             patch.object(probe,"_same_owner",return_value=True), patch.object(probe,"_proc_bytes",return_value=args), \
+             patch.object(probe,"_output") as output:
+            for text, phase, layer in [(log, "backward", 31),
+                                       (log.replace(b"idx=31", b"idx=32"), "backward", None),
+                                       (log.replace(b"rank1", b"rank0"), None, None)]:
+                row = probe.observation_log(text, 1)
+                output.side_effect = [("pipe",{}),("file",dict(row, logAt=180))]
+                result = probe.owner_observation(42,111)
+                self.assertEqual(output.call_args, call(9,2,self.uid,1,2))
+                self.assertEqual(result.get("phase"), phase)
+                self.assertEqual(result.get("activeLayer"), layer)
+                self.assertTrue(result["config"] is True)
+                self.assertEqual((result["launcher"],result["family"],result["hidden"]), ("UniAP","Qwen",4096))
+                self.assertEqual((result["rank"],result["world"]), (1,2))
+                self.assertRegex(result["runId"], r"^[0-9a-f]{24}$")
+                self.assertNotIn("private", json.dumps(result))
+
+    def test_dispatch_from_verified_output_matches_worker_and_world(self):
+        args = b"python\0train.py\0--rank=0\0--world_size=2\0--num-local-experts=2\0"
+        log = b'{"step":7,"event":"moe_dispatch","rank":0,"peer_rank":1,"tokens":64,"expert_id":5}\n'
+        meta = self.meta(size=len(log))
+        def entry(folder, key, _limit):
+            return args if key == "cmdline" else b"flags:\t0102001\n"
+        with patch.object(probe.os,"O_PATH",1 << 28,create=True), patch.object(probe.os,"close"), \
+             patch.object(probe,"_same_owner",return_value=True), patch.object(probe,"_proc_bytes",side_effect=entry), \
+             patch.object(probe.os,"stat",return_value=meta), patch.object(probe.os,"fstat",return_value=meta), \
+             patch.object(probe.os,"readlink",return_value="/tmp/train.log"), \
+             patch.object(probe.os,"open",return_value=12), patch.object(probe.os,"pread",return_value=log):
+            row = probe.owner_observation(42,111)
+            self.assertEqual(row["route"], dict(peer=1,expert=5,tokens=64))
+            self.assertNotIn("phase", row)
+            self.assertEqual(row["experts"], 2)
+            args = args.replace(b"--rank=0", b"--rank=1")
+            self.assertNotIn("route", probe.owner_observation(42,111))
+            args = args.replace(b"--rank=1", b"--local_rank=0")
+            self.assertNotIn("route", probe.owner_observation(42,111))
 
     def meta(self, mode=stat.S_IFREG | 0o600, uid=None, links=1, size=20):
         return Record(st_dev=1,st_ino=2,st_mode=mode,st_uid=self.uid if uid is None else uid,

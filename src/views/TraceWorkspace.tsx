@@ -251,7 +251,7 @@ export default function TraceWorkspace({ lang, active, reduced, connections, rem
             hidden
             type="file"
             multiple
-            accept=".json,.jsonl,.gz,.trace,.pftrace,.perfetto-trace,application/json"
+            accept=".json,.jsonl,.csv,.gz,.trace,.pftrace,.perfetto-trace,application/json"
             onChange={(e) => {
               void open(Array.from(e.target.files ?? []))
               e.target.value = ''
@@ -329,29 +329,33 @@ export default function TraceWorkspace({ lang, active, reduced, connections, rem
               ? z
                 ? '文件合计或解压后超过 96 MiB。'
                 : 'Combined input or decompressed data exceeds 96 MiB.'
-              : error === 'hardware'
+              : error === 'nsight'
                 ? z
-                  ? '联合记录中的硬件采样无效、时间异常或超出容量限制。'
-                  : 'Invalid, out-of-order or oversized hardware capture.'
-                : error === 'count'
+                  ? '请选择 Nsight Systems 的 cuda_gpu_trace CSV，表头需含时间单位。'
+                  : 'Choose a cuda_gpu_trace CSV with explicit time units.'
+                : error === 'hardware'
                   ? z
-                    ? '一次最多选择 16 份记录。'
-                    : 'Select up to 16 traces.'
-                  : error === 'perfetto'
+                    ? '联合记录中的硬件采样无效、时间异常或超出容量限制。'
+                    : 'Invalid, out-of-order or oversized hardware capture.'
+                  : error === 'count'
                     ? z
-                      ? '仅支持同一时钟的已配对 Perfetto TrackEvent 区间，暂不支持内嵌压缩或混合时钟。'
-                      : 'Requires paired Perfetto TrackEvent slices on one clock. Embedded compression and mixed clocks are unsupported.'
-                    : error === 'training'
+                      ? '一次最多选择 16 份记录。'
+                      : 'Select up to 16 traces.'
+                    : error === 'perfetto'
                       ? z
-                        ? '未能获得本机训练结果，请重试。'
-                        : 'No local training result. Try again.'
-                      : error === 'empty'
+                        ? '仅支持同一时钟的已配对 Perfetto TrackEvent 区间，暂不支持内嵌压缩或混合时钟。'
+                        : 'Requires paired Perfetto TrackEvent slices on one clock. Embedded compression and mixed clocks are unsupported.'
+                      : error === 'training'
                         ? z
-                          ? '未找到有效的 X 或 B/E 时长事件。'
-                          : 'No valid X or B/E spans found.'
-                        : z
-                          ? '无法读取。请选择 Chrome Trace JSON 或 Perfetto TrackEvent 文件。'
-                          : 'Could not read file. Choose Chrome Trace JSON or Perfetto TrackEvent.'}
+                          ? '未能获得本机训练结果，请重试。'
+                          : 'No local training result. Try again.'
+                        : error === 'empty'
+                          ? z
+                            ? '没有找到有效的持续时间事件。'
+                            : 'No valid duration events found.'
+                          : z
+                            ? '无法读取。请选择 Chrome Trace、JSONL、Nsight CSV 或 Perfetto 文件。'
+                            : 'Could not read file. Choose Chrome Trace, JSONL, Nsight CSV or Perfetto.'}
           </p>
         )}
         {session ? (
@@ -418,13 +422,13 @@ export default function TraceWorkspace({ lang, active, reduced, connections, rem
               <FileUp size={28} strokeWidth={1.4} />
               <strong>
                 {z
-                  ? '拖入 PyTorch Profiler、Chrome Trace、JSONL 或 Perfetto'
-                  : 'Drop PyTorch Profiler, Chrome, JSONL or Perfetto traces'}
+                  ? '拖入 PyTorch Profiler、Chrome Trace、Nsight CSV 或 Perfetto'
+                  : 'Drop PyTorch Profiler, Chrome, Nsight CSV or Perfetto traces'}
               </strong>
               <span>
                 {z
-                  ? '最多 16 个文件 · JSON / JSON.GZ / PFTRACE · 合计 ≤ 96 MiB'
-                  : 'Up to 16 files · JSON / JSON.GZ / PFTRACE · ≤ 96 MiB total'}
+                  ? '最多 16 个文件 · JSON / JSONL / CSV / PFTRACE / GZ · 合计 ≤ 96 MiB'
+                  : 'Up to 16 files · JSON / JSONL / CSV / PFTRACE / GZ · ≤ 96 MiB total'}
               </span>
               <span>
                 {z

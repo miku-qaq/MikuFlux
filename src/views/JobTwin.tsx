@@ -2,8 +2,9 @@ import { useMemo } from 'react'
 import { Activity, ArrowLeft, Blocks, Cpu, ListFilter, Terminal, Waypoints, Info } from 'lucide-react'
 import { fmt, stamp } from '../model'
 import { Select } from '../ui'
-import type { Lang, Sample, Observation } from '../types'
+import type { Lang, Sample, Observation, Quality } from '../types'
 import { useTheme } from '../theme'
+import JobGroup from './JobGroup.tsx'
 import JobScene from '../twin/JobScene'
 import { recentJob, stepRate, type Job, type Point } from './jobs'
 import './job-twin.css'
@@ -17,6 +18,11 @@ interface Props {
   lang: Lang
   animate: boolean
   reduced: boolean
+  quality: Quality
+  glow: boolean
+  shadows: boolean
+  peers: Sample[]
+  onJump: (sample: Sample, job: Job) => void
   hints: boolean
   choose: (job: Job) => void
   board: () => void
@@ -105,6 +111,39 @@ function Trend({
   )
 }
 
+function LogEvents({ points, z, seek }: { points: Point[]; z: boolean; seek: Props['seek'] }) {
+  const events = points.flatMap((point) => (point.record ? [{ ts: point.ts, ...point.record }] : []))
+  if (!events.length) return null
+  const phaseNames = z
+    ? { forward: '前向', backward: '反向', optimizer: '更新' }
+    : { forward: 'Forward', backward: 'Backward', optimizer: 'Update' }
+  return (
+    <div className="jt-events">
+      <h4>
+        {z ? '阶段记录' : 'Logged phases'}
+        <small>{z ? '近 60 秒 · 最新在前' : '60 s · latest first'}</small>
+      </h4>
+      <div>
+        {events.reverse().map(({ ts, phase, ordinal, step }) => (
+          <button
+            key={ts}
+            data-phase={phase}
+            onClick={() => seek(ts)}
+            title={z ? '回到读到此条日志的采样时刻' : 'Jump to the sample that first observed this entry'}
+          >
+            <time>{stamp(ts)}</time>
+            <span>#{step}</span>
+            <b>
+              {phaseNames[phase]}
+              {ordinal != null && ' · L' + ordinal}
+            </b>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function configRows(o: Observation, z: boolean) {
   return [
     [z ? '层数' : 'Layers', o.layers],
@@ -128,10 +167,16 @@ function Details({
   seek,
   z,
   hints,
+  peers,
+  onJump,
+  lang,
 }: {
   sample: Sample
   job: Job
   history: Sample[]
+  peers: Sample[]
+  onJump: Props['onJump']
+  lang: Lang
   seek: Props['seek']
   z: boolean
   hints: boolean
@@ -242,6 +287,7 @@ function Details({
               )}
             </div>
           )}
+          <LogEvents {...{ points, z, seek }} />
           {o.lr != null && (
             <div className="jt-row">
               <span>{z ? '学习率' : 'Learning rate'}</span>
@@ -250,11 +296,12 @@ function Details({
           )}
         </section>
       )}
+      <JobGroup {...{ sample, job, peers, lang, onJump }} />
       {params.length > 0 && (
         <section>
           <h4>
             <Blocks size={13} />
-            {z ? '启动参数' : 'Launch flags'}
+            {o.config ? (z ? '启动与日志配置' : 'Flags and logged config') : z ? '启动参数' : 'Launch flags'}
           </h4>
           <dl>
             {params.map(([label, v]) => (
@@ -332,11 +379,21 @@ function Details({
           {z ? '识别范围' : 'Data sources'}
         </h4>
         <p>{message}</p>
-        {o.family && <p>{z ? '模型系列来自启动参数。' : 'Model family comes from launch flags.'}</p>}
+        {o.family && (
+          <p>
+            {o.config
+              ? z
+                ? '模型信息取自启动参数或日志中的配置。'
+                : 'Model details come from flags or logged configuration.'
+              : z
+                ? '模型系列来自启动参数。'
+                : 'Model family comes from launch flags.'}
+          </p>
+        )}
         <p>
           {z
-            ? '逐层执行、前向与反向需要已有追踪事件。'
-            : 'Layer execution and training phases require trace events.'}
+            ? '日志只显示最近记录。完整的逐层时序需要算子追踪事件。'
+            : 'Logs show the last record. Full layer timing requires trace events.'}
         </p>
       </section>
     </aside>
@@ -352,6 +409,11 @@ export default function JobTwin({
   lang,
   animate,
   reduced,
+  quality,
+  glow,
+  shadows,
+  peers,
+  onJump,
   hints,
   choose,
   board,
@@ -403,6 +465,7 @@ export default function JobTwin({
                 theme={theme}
                 animate={animate && !gap}
                 reduced={reduced}
+                {...{ quality, glow, shadows }}
               />
             </div>
             <div className="jt-caption">
@@ -410,9 +473,13 @@ export default function JobTwin({
               <strong>{job.gpu.name}</strong>
               <span>
                 {scope.layers != null
-                  ? z
-                    ? '层数来自启动参数 · 结构示意'
-                    : 'Layer count from flags · schematic'
+                  ? scope.config
+                    ? z
+                      ? '启动与日志配置 · 结构示意'
+                      : 'Declared configuration · schematic'
+                    : z
+                      ? '层数来自启动参数 · 结构示意'
+                      : 'Layer count from flags · schematic'
                   : z
                     ? '进程活动映射 · 层数未知'
                     : 'Process activity · layer count unknown'}
@@ -428,7 +495,7 @@ export default function JobTwin({
               </span>
             </aside>
           ) : (
-            <Details {...{ sample, history, job, z, seek, hints }} />
+            <Details {...{ sample, history, job, z, seek, hints, peers, onJump, lang }} />
           )}
         </div>
       ) : (

@@ -755,6 +755,21 @@ function App() {
                               job={job}
                               lang={lang}
                               hints={cfg.jobHints}
+                              quality={cfg.quality}
+                              glow={cfg.glow}
+                              shadows={cfg.shadows}
+                              peers={
+                                live && !clip && host && online(host) && cfg.jobHints
+                                  ? active.filter((h) => h.name !== name).map((h) => h.sample!)
+                                  : empty
+                              }
+                              onJump={(target, next) => {
+                                if (target.host !== name) {
+                                  if (!live || clip || !active.some((h) => h.sample === target)) return
+                                  pick(target.host)
+                                }
+                                showJob(next)
+                              }}
                               animate={visible && cfg.animate && (live || playing)}
                               reduced={cfg.reduced}
                               choose={showJob}

@@ -17,7 +17,7 @@ import type { Lang } from '../types'
 import { fmt, gib } from '../model'
 import { studio } from './palette'
 import { jobStage, type JobFrame, type JobView } from './jobStage'
-import { layerCount, maxSheets, processSM, sheetRange } from './jobLayers'
+import { layerCount, maxSheets, processSM, recordedEvent, sheetRange } from './jobLayers'
 import './jobScene.css'
 
 export default function JobScene(props: JobFrame & { lang: Lang }) {
@@ -28,6 +28,18 @@ export default function JobScene(props: JobFrame & { lang: Lang }) {
   const stage = useRef<ReturnType<typeof jobStage> | null>(null)
   const [failed, fail] = useState(false)
   const layers = layerCount(job.layers)
+  const event = recordedEvent(job)
+  const recorded = event != null && event.sheet >= 0
+  const stageName =
+    event?.stage &&
+    {
+      forward: z ? '前向' : 'Forward',
+      backward: z ? '反向' : 'Backward',
+      optimizer: z ? '更新' : 'Update',
+    }[event.stage]
+  const note = [stageName, event?.ordinal && (z ? '第 ' + event.ordinal + ' 层' : 'Layer ' + event.ordinal)]
+    .filter(Boolean)
+    .join(' · ')
   const sheets = Math.min(layers ?? 1, maxSheets)
   const sampled = layers != null && layers > maxSheets
   const [mode, setMode] = useState<JobView>('iso')
@@ -46,8 +58,11 @@ export default function JobScene(props: JobFrame & { lang: Lang }) {
   useLayoutEffect(() => {
     select(-1)
   }, [layers, job.started])
-  const detail =
-    gpu.vendor === 'Ascend'
+  const detail = recorded
+    ? z
+      ? '描边标出最近日志记录所在的层组，层号从 1 起算。金色表示手动选中。下方封装为整卡采样。'
+      : 'The rim marks the latest logged group, numbered from 1. Gold marks your selection. The package shows device metrics.'
+    : gpu.vendor === 'Ascend'
       ? z
         ? '上方是静态进程示意，下方封装表示整卡负载。'
         : 'The upper schematic is static. The package shows whole-device load.'
@@ -78,7 +93,19 @@ export default function JobScene(props: JobFrame & { lang: Lang }) {
   }, [])
   useLayoutEffect(() => {
     stage.current?.sync(props, mode, index)
-  }, [gpu, job, theme, lang, props.animate, props.reduced, mode, index])
+  }, [
+    gpu,
+    job,
+    theme,
+    lang,
+    props.animate,
+    props.reduced,
+    props.quality,
+    props.glow,
+    props.shadows,
+    mode,
+    index,
+  ])
   const sm = processSM(gpu, job.sm)
   return (
     <div
@@ -88,6 +115,8 @@ export default function JobScene(props: JobFrame & { lang: Lang }) {
       data-layers={layers ? sheets : undefined}
       data-view={mode}
       data-expanded={opened}
+      data-recorded-sheet={recorded ? event.sheet : undefined}
+      data-stage={event?.stage}
     >
       <div className="mf-js-canvas" ref={holder} aria-label={detail} role="img" />
       {!failed ? (
@@ -151,10 +180,12 @@ export default function JobScene(props: JobFrame & { lang: Lang }) {
                 className="mf-js-toggle"
                 aria-label={opened ? (z ? '收起' : 'Fold') : z ? '展开层组' : 'Explore layers'}
                 aria-expanded={opened}
-                onClick={() => (opened ? fold() : inspect(Math.floor((sheets - 1) / 2)))}
+                onClick={() =>
+                  opened ? fold() : inspect(recorded ? event.sheet : Math.floor((sheets - 1) / 2))
+                }
                 title={
                   z
-                    ? '从 1 开始分组，仅浏览结构，无法推断执行层'
+                    ? '层号从 1 起算，金色仅表示手动选中的层组'
                     : 'One-based layer groups, independent of execution'
                 }
               >
@@ -209,12 +240,10 @@ export default function JobScene(props: JobFrame & { lang: Lang }) {
           <b>
             {layers
               ? z
-                ? layers +
-                  ' 层' +
-                  (opened ? ' · 结构浏览' : sampled ? ' · 抽样 ' + sheets + ' 片' : ' · 结构示意')
+                ? layers + ' 层' + (opened ? ' · 结构浏览' : sampled ? ' · ' + sheets + ' 组' : ' · 结构示意')
                 : layers +
                   (layers === 1 ? ' layer · ' : ' layers · ') +
-                  (opened ? 'structure' : sampled ? sheets + ' shown' : 'schematic')
+                  (opened ? 'structure' : sampled ? sheets + ' groups' : 'schematic')
               : z
                 ? '进程阵列'
                 : 'Process array'}
@@ -224,6 +253,27 @@ export default function JobScene(props: JobFrame & { lang: Lang }) {
           {gpu.vendor === 'Ascend' ? (z ? '进程活动' : 'Activity') : z ? '进程 SM' : 'Process SM'}
           <strong data-off={sm == null}>{fmt(sm, '%')}</strong>
         </div>
+        {event && (
+          <button
+            className="mf-js-event"
+            type="button"
+            disabled={!recorded || sheets <= 1 || failed}
+            title={
+              (z ? '最近日志记录' : 'Last log entry') +
+              ' · Step ' +
+              job.step +
+              (event.ordinal
+                ? (z ? ' · 零基层索引 ' : ' · Zero-based layer index ') + (event.ordinal - 1)
+                : '') +
+              (recorded && sheets > 1 ? (z ? ' · 定位层组' : ' · Inspect group') : '')
+            }
+            onClick={() => inspect(event.sheet)}
+          >
+            <span>{z ? '最近记录' : 'Logged'}</span>
+            {note}
+            {recorded && sheets > 1 && !failed && <ChevronRight size={12} />}
+          </button>
+        )}
       </div>
       <div className="mf-js-tag mf-js-device" title={gpu.name}>
         <div>

@@ -113,8 +113,124 @@ class CommandTests(unittest.TestCase):
                     valid + b"a" * 16384 + b"\0"):
             self.assertEqual(parse_args(raw), {})
 
+    def test_group_by_explicit_global_identity_only(self):
+        marker = "SyntheticPrivateMarker-20261227"
+        left = command("python", "-m", "uniap.train", "--rank=0", "--world_size=8", "--run_id", marker)
+        right = command("python", "train_uniap.py", "--global-rank", "7", "--world-size=8", "--rdzv-id=" + marker)
+        self.assertRegex(left["runId"], r"^[a-f0-9]{24}$")
+        self.assertNotIn(marker, json.dumps(left))
+        self.assertEqual(left, dict(rank=0, world=8, launcher="UniAP", runId=right["runId"]))
+        self.assertEqual(right, dict(left, rank=7))
+        other = command("python", "train.py", "--rank=0", "--world-size=8", "--run-id=" + marker + "_2")
+        self.assertNotEqual(other["runId"], left["runId"])
+        for tokens in [("--local-rank=1", "--world-size=8"), ("--rank=0", "--nproc-per-node=8"),
+                       ("--node-rank=0", "--world-size=8"), ("--rank=0", "--world-size=1"),
+                       ("--rank=8", "--world-size=8"), ("--rank=0", "--world-size=65537"),
+                       ("--global-rank=0", "--rank=1", "--world-size=8"),
+                       ("--rank=0", "--world-size=8", "--world-size=2")]:
+            self.assertEqual(command("python", "train.py", "--run-id=" + marker, *tokens), {})
+        for value in ("", "default", "none", "12345678901234", "short01", "private/folder/20261227",
+                      "too-long-0" + "a" * 119, "launcher-default"):
+            self.assertEqual(command("python", "train.py", "--world-size=8", "--rank=0", "--run-id=" + value),
+                             {"rank": 0, "world": 8})
+        self.assertEqual(command("python", "train.py", "--rank=0", "--world-size=8",
+                                 "--run-id=" + marker, "--rdzv-id=" + marker + "B"), dict(rank=0, world=8))
+
 
 class LogTests(unittest.TestCase):
+    def test_phase_and_layer_are_explicit_and_on_one_step(self):
+        self.assertEqual(line("step=0 phase=forward layer_idx=0 loss=1"), dict(step=0, phase="forward",
+                                                                            activeLayer=0, loss=1.0))
+        self.assertEqual(line('{"step":2,"phase":"Backward","layer_index":31,"loss":0.2}'),
+                         dict(step=2, phase="backward", activeLayer=31, loss=0.2))
+        self.assertEqual(line("iteration 4 | train_phase: optimizer_step | layer_idx: 3"),
+                         dict(step=4, phase="optimizer"))
+        self.assertEqual(line("step 5 | phase=forward | layer=2"), dict(step=5, phase="forward"))
+        self.assertEqual(line("step 5 | phase=forward | layer_idx=-1"), dict(step=5, phase="forward"))
+        self.assertEqual(line("step 5 | layer_idx=2 | phase=forward | layer_index=2"), dict(step=5, phase="forward"))
+        self.assertEqual(line("step 5 | phase=forward | layer_idx=65536"), dict(step=5, phase="forward"))
+        self.assertEqual(line("step 5 | phase=forward | layer_idx=2\nstep 6 | loss=3"), dict(step=6,loss=3))
+        self.assertEqual(line("phase=forward | layer_idx=3"), {})
+        for record in ("step=5 | layer_idx=0", "step=5 | phase=private | layer_idx=3",
+                       "step=5 | phase=forward | phase=backward", "step=5 | note=forward",
+                       '{"step":5,"layer_idx":0,"phase":false}', '{"step":5,"phase":"forward","phase":"backward"}'):
+            self.assertEqual(line(record), dict(step=5))
+
+    def test_shared_output_does_not_mix_phase_between_ranks(self):
+        msg = b'[Rank 0] {"step":8,"phase":"backward","layer_idx":2,"loss":0.4,"global_rank":0}\n'
+        self.assertEqual(parse_log(msg, 0), dict(step=8, loss=0.4, phase="backward", activeLayer=2))
+        self.assertEqual(parse_log(msg), dict(step=8, loss=0.4))
+        self.assertEqual(parse_log(b"[rank=1] step=8 | phase=backward | layer_idx=2\n"), dict(step=8))
+        self.assertEqual(parse_log(msg, 1), dict(step=8, loss=0.4))
+        self.assertEqual(parse_log(msg.replace(b"Rank 0", b"Rank 1")), dict(step=8, loss=0.4))
+        self.assertEqual(parse_log(msg.replace(b"[Rank 0] ", b""), 2), dict(step=8, loss=0.4))
+        for prefix in ("[global_rank=1]", "[rank_1]", "[local_rank 1]", "[local_rank=0]",
+                       "[rank 0][global-rank: 1]", "[rank 0/8]", "[rank=-1]", "[worker rank 1]"):
+            data = (prefix + " step=8 | phase=forward | layer_idx=2\n").encode()
+            self.assertEqual(parse_log(data, 0), dict(step=8))
+        for prefix in ("[global_rank=0]", "[rank_0]", "[rank 0][global-rank: 0]", "rank 0:"):
+            data = (prefix + " step=8 | phase=forward | layer_idx=2\n").encode()
+            self.assertEqual(parse_log(data, 0), dict(step=8, phase="forward", activeLayer=2))
+        self.assertEqual(parse_log(b'{"local_rank":0,"step":8,"phase":"forward"}\n', 0), dict(step=8))
+
+    def test_single_moe_dispatch_with_explicit_source_and_global_peer(self):
+        raw = b'{"step":0,"event":"moe_dispatch","rank":0,"expert_id":0,"peer_rank":0,"tokens":0}\n'
+        self.assertEqual(parse_log(raw, 0, 2), dict(step=0, route=dict(expert=0, peer=0, tokens=0)))
+        upper = (b'{"global_step":7,"global_rank":65535,"world_size":65536,"expert_id":65535,'
+                 b'"event":"moe_dispatch","peer_rank":1,"tokens":2147483647,"loss":0.3}\n')
+        self.assertEqual(parse_log(raw + upper, 65535, 65536),
+                         dict(step=7, loss=0.3, route=dict(expert=65535, peer=1, tokens=2147483647)))
+        self.assertEqual(parse_log(raw + b"step=1 | loss=0.2\n", 0, 2), dict(step=1,loss=0.2))
+        self.assertEqual(parse_log(raw.rstrip(), 0, 2), {})
+
+    def test_reject_ambiguous_dispatch_without_losing_explicit_step(self):
+        record = {"step":8,"event":"moe_dispatch","rank":0,"expert_id":5,"peer_rank":1,"tokens":64}
+        encode = lambda r: (json.dumps(r) + "\n").encode()
+        for key in ("rank", "expert_id", "peer_rank", "tokens", "event"):
+            self.assertEqual(parse_log(encode({k:v for k,v in record.items() if k != key}),0,2), dict(step=8))
+        for patch in (dict(event="moe_combine"), dict(rank=1), dict(rank=False), dict(peer_rank=2),
+                      dict(peer_rank=-1), dict(peer_rank=1.0), dict(expert_id=-1), dict(expert_id=65536),
+                      dict(tokens=-1), dict(tokens=2**31), dict(tokens=True), dict(tokens="1"), dict(tokens=0.5),
+                      dict(global_rank=0), dict(local_rank=0), dict(world_size=4), dict(rank="0"),
+                      dict(tokens=None), dict(note="private"), dict(phase="backward"), dict(layer_idx=1)):
+            self.assertEqual(parse_log(encode(dict(record, **patch)), 0, 2), dict(step=8))
+        raw = encode(record)
+        for rank,world in [(None,2), (0,None), (1,2), (False,2), (0,1), (0,65537)]:
+            self.assertEqual(parse_log(raw, rank, world), dict(step=8))
+        for data in (raw.replace(b'"', b"'"), raw.replace(b'{', b'{"tokens":64,'),
+                     b'[global_rank=1] ' + raw, b'[rank_1] ' + raw, b'[local_rank 0] ' + raw,
+                     b'[global_rank=1]\r' + raw, b'\x1b[32m' + raw):
+            self.assertEqual(parse_log(data, 0, 2), dict(step=8))
+        self.assertEqual(parse_log(encode(dict(record, metadata={"secret":1})), 0, 2), {})
+
+    def test_labelled_model_config_fills_missing_dimensions_without_identity(self):
+        config = ('[INFO|configuration_utils.py:722] 2026-12-27 08:09:10,000 >> Model config Qwen2Config {\n'
+                  '  "model_type":"qwen2","num_hidden_layers":32, "hidden_size":4096, "num_attention_heads":32,\n'
+                  '  "rank":0,"world_size":4,"run_id":"SyntheticPrivateMarker01", "token":"SyntheticPrivateMarker",\n'
+                  '  "rope_scaling":{"hidden_size":1024}\n}\n')
+        record = line(config + "step=7 | loss=2.0")
+        self.assertEqual(record, dict(step=7, loss=2.0, config=dict(family="Qwen",layers=32,hidden=4096,heads=32)))
+        parsed = parse_args(b"python\0run_clm.py\0--num_layers=32\0", record["config"])
+        self.assertEqual(parsed, dict(launcher="Transformers", family="Qwen", layers=32, hidden=4096,
+                                      heads=32, config=True))
+        self.assertEqual(parse_args(b"python\0train.py\0--num_layers=4\0", record["config"]), dict(layers=4))
+        self.assertNotIn("layers", parse_args(b"python\0train.py\0--num_layers=4\0--num_layers=3\0", record["config"]))
+        self.assertEqual(line("step=7\n" + config), dict(step=7))
+        self.assertEqual(line(config), {})
+
+    def test_megatron_complete_arguments_and_malformed_dumps(self):
+        args = ("------- arguments -------\n  num_layers .... 12\n  hidden_size .... 768\n"
+                "  tensor_model_parallel_size .... 4\n  num_experts .... None\n"
+                "  rank .... 1\n  path .... private\n------- end of arguments -------")
+        self.assertEqual(line(args + "\nstep=4"), dict(step=4, config=dict(layers=12,hidden=768,tp=4)))
+        for bad in ('{"model_type":"qwen","num_layers":32}', 'model_config={"num_layers":32}',
+                    'model_config={"num_layers":32,"hidden_size":4096,"n_layer":24}',
+                    'model_config={"num_layers":32,"hidden_size":4096,"num_layers":32}',
+                    'model_config={"num_layers":32,"hidden_size":true}',
+                    'model_config={"num_layers":32,"hidden_size":4096} trailing', args.split("------- end")[0],
+                    'model_config={"num_layers":32,"hidden_size":4096,"nested":' + "[" * 2048):
+            self.assertEqual(line(bad + "\nstep=9"), dict(step=9))
+
     def test_megatron(self):
         text = ("[2026-01-15 11:01:23] iteration     32/  1000 | consumed samples: 512 | "
                 "elapsed time per iteration (ms): 95.1 | learning rate: 4.000E-05 | "

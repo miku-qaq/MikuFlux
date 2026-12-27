@@ -187,7 +187,7 @@ print(json.dumps([row(i) for i in range(12)]))
   await shot('narrow')
   assert.ok(await $('.jt-root').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
   await page.setViewportSize({ width: 1440, height: 900 })
-  await $('.jt-loss .jt-point').nth(4).click({ force: true })
+  await $('.jt-loss .jt-point').nth(4).click()
   await page.waitForFunction(() => document.querySelector('.jt-log strong')?.innerText.includes('224 /'))
   await $('.live-button').click()
   await page.waitForFunction(() => document.querySelector('.jt-log strong')?.innerText.includes('231 /'))
@@ -297,6 +297,91 @@ print(json.dumps([row(i) for i in range(12)]))
   await $('.jt-board').click()
   await $('.job-shortcut').click()
   await $('.jt-root').waitFor()
+  // Two explicitly connected simulated hosts. Use the actual command and log
+  // parser, including pseudonymization and zero-based indices.
+  const peer = 'second.invalid'
+  const jobs = JSON.parse(
+    execFileSync('python3', [
+      '-I',
+      '-B',
+      '-c',
+      String.raw`
+import runpy, json
+api = runpy.run_path('native/observation.py')
+def group(rank, phase):
+    cmd = ('python train.py --run-id=experiment-20261227 --rank=%d --world-size=2 --tp=2' % rank)
+    cfg = 'Model config Qwen2Config {"model_type":"qwen2","num_hidden_layers":32,"num_attention_heads":24}\n'
+    line = '[rank%d]: step=98/220 | phase=%s | layer_idx=21 | loss=2.71\n' % (rank,phase)
+    if phase == 'route':
+        line = json.dumps(dict(step=98, event='moe_dispatch', rank=rank, expert_id=5, peer_rank=1, tokens=64)) + '\n'
+    log = api['observation_log']((cfg + line).encode(), rank, 2)
+    result = api['observation_args'](('\0'.join(cmd.split())+'\0').encode(), log.pop('config',None))
+    result.update(log)
+    return result
+print(json.dumps([group(0,'forward'),group(0,'backward'),group(1,'forward'),group(0,'route')]))
+`,
+    ]),
+  )
+  assert.equal(jobs[0].config, true)
+  assert.equal(jobs[0].runId, jobs[2].runId)
+  assert.match(jobs[0].runId, /^[a-f0-9]{24}$/)
+  await send({ type: 'aliases', aliases: [host, peer] })
+  await $('[data-page=overview]').click()
+  await $('.overview section').filter({ hasText: peer }).locator('.pill').click()
+  function worker(i) {
+    const v = frame(47)
+    const s = v.sample
+    s.host = i === 2 ? peer : host
+    s.ts = s.remoteTs = end + 3000 + (i === 3 ? 2000 : i ? 1000 : 0)
+    s.processes[0].pid = 74 + (i === 2 ? 1 : 0)
+    s.processes[0].observation = {
+      ...jobs[i],
+      scope: 'owner',
+      started: 134,
+      output: 'file',
+      smAt: s.ts - 200,
+      logAt: s.ts - 300,
+      sm: i === 2 ? 43 : 72,
+    }
+    return v
+  }
+  for (const i of [0, 1, 2]) await send(worker(i))
+  await $('[data-page=overview]').click()
+  await $('.overview section').filter({ hasText: host }).locator('header button').first().click()
+  await $('.jg-group[data-state="joined"]').waitFor()
+  assert.equal(await $('.jg-member').count(), 2)
+  assert.equal(await $('.jt-events button').count(), 2)
+  await $('.mf-job-scene[data-recorded-sheet="10"][data-stage="backward"]').waitFor()
+  await $('.mf-js-event').click()
+  assert.match(await $('.mf-js-explore output').innerText(), /21–22/)
+  await shot('rank-layer')
+  await $('.jt-events button').last().click()
+  await $('.mf-job-scene[data-stage="forward"]').waitFor()
+  assert.equal(await $('.jg-member').count(), 1)
+  await $('.live-button').click()
+  await send(worker(3))
+  await $('.jg-route').waitFor()
+  assert.match(await $('.jg-route').innerText(), /64/)
+  assert.equal(await $('.mf-js-event').count(), 0)
+  await shot('expert-route')
+  await $('button.jg-target[data-rank="1"]').click()
+  await $('.jg-member[data-rank="1"][aria-current="true"]').waitFor()
+  assert.match(await $('.jt-source').innerText(), /75/)
+  await send({ type: 'status', host, status: 'error', retrying: true })
+  await page.waitForFunction(() => document.querySelectorAll('.jg-member').length === 1)
+  await shot('peer-departure')
+  console.log(
+    'PASS log configuration, phase history, layer selection, rank navigation, pause and peer disconnect',
+  )
+  const pageRequest = await request('history')
+  const transfer = { type: 'history', host: pageRequest.host, id: pageRequest.id }
+  const discarded = worker(2).sample
+  discarded.ts -= 50000
+  await send({ ...transfer, lines: [JSON.stringify(discarded)] })
+  await send({ ...transfer, failed: true })
+  await page.getByText(/历史读取中断/).waitFor()
+  await send({ ...transfer, done: true })
+  assert.equal(await $('.jt-sm .jt-point').count(), 1)
   await $('button[title="设置"]').click()
   await $('[role=switch][aria-label="识别训练信息"]').click()
   await page.waitForFunction(() => window.out.some((m) => m.type === 'connect' && m.jobHints === false))

@@ -11,6 +11,13 @@ export interface Observation {
   cpu?: number
   family?: string
   launcher?: string
+  config?: boolean // includes fields from the owner's existing output
+  rank?: number
+  world?: number
+  runId?: string // opaque identifier, never the raw job name
+  route?: { expert: number; peer: number; tokens: number }
+  phase?: 'forward' | 'backward' | 'optimizer'
+  activeLayer?: number // explicit zero-based index at the last logged phase
   layers?: number
   hidden?: number
   heads?: number

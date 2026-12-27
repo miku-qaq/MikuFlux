@@ -1,5 +1,5 @@
 import * as T from 'three'
-import type { GPU } from '../types'
+import type { GPU, Observation, Quality, RenderSettings } from '../types'
 import { Parts, plane } from './geometry.ts'
 
 export const maxSheets = 16
@@ -17,6 +17,41 @@ export function layerCount(value?: number) {
 export function processSM(gpu: GPU, sm?: number) {
   return gpu.vendor === 'NVIDIA' && sm != null && sm >= 0 && sm <= 100 && Number.isFinite(sm) ? sm : undefined
 }
+// A log entry is a record, not a signal to advance the layer every frame.
+// Resolve the inverse of sheetRange's uneven partition from a zero-based ID.
+export function recordedEvent(job: Observation) {
+  const { scope, step, logAt, activeLayer, phase } = job
+  if (
+    scope !== 'owner' ||
+    (phase !== 'forward' && phase !== 'backward' && phase !== 'optimizer') ||
+    step == null ||
+    !Number.isSafeInteger(step) ||
+    step < 0 ||
+    logAt == null ||
+    !Number.isSafeInteger(logAt) ||
+    logAt <= 0
+  )
+    return
+  const layers = layerCount(job.layers)
+  const ordinal =
+    phase !== 'optimizer' &&
+    activeLayer != null &&
+    Number.isSafeInteger(activeLayer) &&
+    activeLayer >= 0 &&
+    activeLayer < Math.min(layers ?? 65536, 65536)
+      ? activeLayer + 1
+      : undefined
+  const sheet = layers && ordinal ? Math.ceil((ordinal * Math.min(layers, maxSheets)) / layers) - 1 : -1
+  return { ordinal, stage: phase, sheet }
+}
+
+// Match the board's density caps, with an extra fill-rate ceiling for the
+// transparent stack (up to 16 overlapping surfaces on a Retina display).
+export function jobResolution(width: number, height: number, dpr: number, quality: Quality) {
+  const cap = { low: 1, balanced: 1.7, high: 2.35 }[quality]
+  const budget = { low: 950_000, balanced: 1_750_000, high: 3_500_000 }[quality]
+  return Math.min(dpr, cap, Math.sqrt(budget / Math.max(1, width * height)))
+}
 const width = 2.12,
   depth = 1.56
 const vertex = /* glsl */ `
@@ -29,11 +64,12 @@ const vertex = /* glsl */ `
     gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
   }
 `
-// Every thin sheet has the same etching. A single process-level matrix on
-// the lid can vary; there is no inferred current layer or traversal order.
+// The lid is the sole moving surface. Recorded rims and manual selections
+// are independent, static markings. No traversal is inferred from SM.
 const glass = /* glsl */ `
   varying vec3 point,n;
-  uniform float light, lid, rate, phase, chosen;
+  uniform float light, lid, rate, phase, chosen, recorded;
+  uniform vec3 recordTint;
   uniform vec2 size;
   float box(vec2 p,vec2 r){
     vec2 aa=max(vec2(.001),fwidth(p)*.5);
@@ -62,11 +98,18 @@ const glass = /* glsl */ `
       edgeColor=mix(vec3(1.,.874,.515),vec3(.739,.34,.045),light);
       body=mix(vec3(.937,.462,.087),vec3(1.,.712,.234),light);
     }
+    if(recorded>.5){
+      edgeColor=recordTint;
+      if(chosen<.5){
+        ink=recordTint;
+        body=mix(body,recordTint,.85);
+      }
+    }
     if(n.y<.99){
       float spec=pow(.5+.5*cos(point.x*2.9+point.z*3.4),3.);
       vec3 shine=mix(ink,edgeColor,spec);
       shine=mix(shine,vec3(.88,.972,1.),step(.1,n.y)*(.38+.36*spec));
-      gl_FragColor=vec4(shine, .76+.15*spec);
+      gl_FragColor=vec4(mix(shine,recordTint,recorded*.92),mix(.76+.15*spec,1.,recorded));
       return;
     }
     // The chamfer, registration marks and etched bus bars are static.
@@ -113,6 +156,12 @@ const glass = /* glsl */ `
     }
     float stroke=max(lip,.85*rule);
     vec3 shine=mix(edgeColor,vec3(.91,.957,1.),glint*.77+reg*.21);
+    if(recorded>.5) {
+      float rimBand=1.-smoothstep(.032-aa,.032+aa,d);
+      stroke=max(stroke,rimBand);
+      shine=mix(shine,recordTint,.88);
+      alpha+=.21;
+    }
     gl_FragColor=vec4(mix(color,shine,stroke),mix(min(.975,alpha),1.,stroke));
   }
 `
@@ -158,11 +207,17 @@ export function jobLayers() {
     phase: { value: 0 },
     rate: { value: -1 },
     light: { value: 0 },
+    recordTint: { value: new T.Vector3() },
     size: { value: new T.Vector2(width, depth) },
   }
-  const shader = (fragmentShader: string, lid = false, chosen = false) =>
+  const shader = (fragmentShader: string, lid = false, chosen = false, recorded = false) =>
     new T.ShaderMaterial({
-      uniforms: { ...uniforms, lid: { value: Number(lid) }, chosen: { value: Number(chosen) } },
+      uniforms: {
+        ...uniforms,
+        lid: { value: Number(lid) },
+        chosen: { value: Number(chosen) },
+        recorded: { value: Number(recorded) },
+      },
       transparent: true,
       depthWrite: false,
       vertexShader: vertex,
@@ -175,11 +230,13 @@ export function jobLayers() {
   halo.renderOrder = 21
   group.add(halo)
   const geometry = new Parts().plate(0, 0, -0.028, width, depth, 0.028, '#ffffff', 0.115, 0.008).geometry()
-  const body = shader(glass),
-    top = shader(glass, true),
-    accent = shader(glass, false, true)
+  const variants = [false, true].map((recorded) => ({
+    body: shader(glass, false, false, recorded),
+    top: shader(glass, true, false, recorded),
+    accent: shader(glass, false, true, recorded),
+  }))
   const plates = Array.from({ length: maxSheets }, (_, i) => {
-    const plate = new T.Mesh(geometry, i === 0 ? top : body)
+    const plate = new T.Mesh(geometry, i === 0 ? variants[0].top : variants[0].body)
     plate.renderOrder = 22 - i
     group.add(plate)
     return plate
@@ -199,22 +256,34 @@ export function jobLayers() {
   let low = 0,
     high = 0,
     count = 0
-  function configure(layers?: number, rise = 0, spread = 0, selected = -1, angle = 0, card = false) {
+  function configure(
+    layers?: number,
+    rise = 0,
+    spread = 0,
+    selected = -1,
+    angle = 0,
+    card = false,
+    event?: ReturnType<typeof recordedEvent>,
+  ) {
     const n = Math.min(maxSheets, layerCount(layers) ?? 1)
     count = n
     low = 1.91 + rise - 0.25 * Math.min(1, (n - 1) / 6)
     const spacing = Math.min(0.235 + spread * 0.21, (1.21 + spread * 0.97) / Math.max(1, n - 1))
     high = low + (n - 1) * spacing
-    halo.position.y = high - 0.034
     plates.forEach((p, i) => {
       p.visible = !card && i < n
+      const reported = event?.sheet === i
+      const { body, top, accent } = variants[Number(reported)]
       p.material = i === selected ? accent : i === 0 && selected < 0 ? top : body
-      // Pull the user's selection to the left of the stack in screen space.
-      const pull = i === selected ? 1.38 * spread : 0
+      // A small fixed tab makes even a deeply buried recorded rim legible.
+      // Only the user's selection can be fully extracted.
+      const pull = i === selected ? 1.38 * spread : reported && n > 1 ? 0.17 : 0
       p.position.x = -pull * Math.cos(angle)
       p.position.z = pull * Math.sin(angle)
       p.position.y = high - i * spacing
     })
+    halo.position.copy(plates[0].position)
+    halo.position.y -= 0.034
     for (const post of posts) {
       post.visible = !card
       post.position.y = (low + 0.555) / 2
@@ -224,10 +293,22 @@ export function jobLayers() {
   function turn(angle: number) {
     for (const post of posts) post.rotation.y = angle
   }
-  function update(sm: number | undefined, isLight: boolean, elapsed: number, overview = true) {
+  function update(
+    sm: number | undefined,
+    isLight: boolean,
+    elapsed: number,
+    overview = true,
+    settings?: Pick<RenderSettings, 'glow' | 'shadows'>,
+    stage?: Observation['phase'],
+  ) {
     uniforms.light.value = Number(isLight)
+    const tint = uniforms.recordTint.value
+    if (stage === 'backward') tint.set(0.32, 0.78, 1)
+    else tint.set(0.13, 1, 0.77)
+    if (isLight) tint.multiplyScalar(0.61)
     const rate = sm == null ? -1 : sm / 100
-    halo.visible = overview && rate > 0
+    halo.visible = settings?.glow !== false && overview && rate > 0
+    floor.visible = settings?.shadows !== false
     uniforms.rate.value = rate
     if (overview && rate > 0)
       uniforms.phase.value = (uniforms.phase.value + elapsed * (1.4 + rate * 2.9)) % (Math.PI * 4)
@@ -235,11 +316,11 @@ export function jobLayers() {
   return {
     group,
     plates,
-    // Material assignment changes when the user inspects a sheet. Dispose
-    // all three explicitly even if one is no longer attached to any mesh.
+    // A detached variant is invisible to disposeGraph.
     release() {
-      for (const material of [accent, top, body])
-        if (!plates.some((p) => p.material === material)) material.dispose()
+      for (const variant of variants)
+        for (const material of Object.values(variant))
+          if (!plates.some((p) => p.material === material)) material.dispose()
     },
     turn,
     configure,

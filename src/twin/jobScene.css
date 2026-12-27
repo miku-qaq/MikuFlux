@@ -8,6 +8,13 @@
   user-select: none;
   --js-process: var(--purple);
   --js-card: var(--teal);
+  --js-event: var(--teal);
+}
+.mf-job-scene[data-stage='backward'] {
+  --js-event: var(--blue);
+}
+.mf-job-scene[data-stage='optimizer'] {
+  --js-event: var(--purple);
 }
 .mf-js-canvas,
 .mf-js-canvas canvas,
@@ -42,6 +49,9 @@
 .mf-js-process,
 .mf-js-process-lead {
   color: var(--js-process);
+}
+.mf-job-scene[data-recorded-sheet] .mf-js-process-lead {
+  color: var(--js-event);
 }
 .mf-js-device,
 .mf-js-device-lead {
@@ -97,6 +107,32 @@
   font-size: 11px;
   color: var(--secondary);
 }
+.mf-js-tag .mf-js-event {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 3px;
+  margin: 0 -3px -2px;
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: 600;
+  border: 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--js-event) 9%, transparent);
+  color: var(--js-event);
+  white-space: nowrap;
+}
+.mf-js-tag .mf-js-event:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.mf-js-tag .mf-js-event:enabled:hover {
+  background: color-mix(in srgb, var(--js-event) 19%, transparent);
+}
+.mf-js-event span {
+  margin: 0 auto 0 0;
+  font-weight: 450;
+}
 .mf-js-process {
   top: max(12px, 6cqh);
   left: max(14px, 50cqw - 82cqh);
@@ -145,6 +181,11 @@
   }
   .mf-js-tag > div {
     gap: 4px;
+  }
+  .mf-js-tag .mf-js-event {
+    margin-top: 2px;
+    gap: 3px;
+    padding: 2px 3px;
   }
   .mf-js-process {
     left: 9px;
@@ -223,10 +264,12 @@
   left: calc(100% + 7px);
   display: grid;
   min-width: 134px;
+  width: max-content;
   padding: 3px 5px 7px;
 }
 .mf-js-explore > div {
   display: flex;
+  gap: 3px;
   align-items: center;
   justify-content: space-between;
 }
@@ -240,9 +283,9 @@
   appearance: none;
   background: linear-gradient(var(--switch), var(--switch)) center / 100% 3px no-repeat;
   border-radius: 5px;
-  width: 100%;
+  width: 0;
   height: 10px;
-  min-width: 0;
+  min-width: 100%;
   accent-color: var(--gold);
   margin: 0;
   cursor: pointer;
@@ -279,13 +322,18 @@
   .mf-js-explore {
     left: calc(100% + 5px);
     bottom: -1px;
-    min-width: 126px;
-    width: 130px;
+    min-width: 130px;
   }
   .mf-js-toggle[aria-expanded='true'] span {
     display: none;
   }
   .mf-js-sheets button.mf-js-toggle[aria-expanded='true'] {
     padding: 0 3px;
+  }
+}
+@container (max-width:370px) {
+  .mf-js-explore {
+    bottom: calc(100% + 6px);
+    left: -1px;
   }
 }

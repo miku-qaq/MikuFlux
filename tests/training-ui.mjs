@@ -134,6 +134,28 @@ try {
   await $('.vx-events tbody tr button').first().click()
   assert.match(await $('.vx-event').innerText(), /Track 7/)
   console.log('PASS · Perfetto and compressed Perfetto in the file worker, selection preserves track IDs')
+  const csv = [
+    'Start (ns),Duration (ns),GrdX,BlkX,Device,Ctx,Strm,Name',
+    '0,8000,1024,128,GPU (0),1,1,"gemm<float, int>"',
+    '2000,9000,256,32,GPU (0),1,2,ncclDevKernel_AllGather',
+  ].join('\n')
+  await input.setInputFiles({
+    name: 'run_cuda_gpu_trace.csv.gz',
+    mimeType: 'application/gzip',
+    buffer: gzipSync(csv),
+  })
+  const kernel = $('.vx-events tbody tr button').filter({ hasText: 'ncclDevKernel_AllGather' })
+  await kernel.click()
+  assert.match(await $('.vx-event').innerText(), /GPU \(0\)/)
+  await input.setInputFiles({
+    name: 'summary.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('Time (%),Total Time (ns),Name\n80,200,GEMM'),
+  })
+  await $('.vx-file-error').waitFor()
+  assert.match(await $('.vx-file-error').innerText(), /cuda_gpu_trace/)
+  assert.equal(await kernel.count(), 1)
+  console.log('PASS · CUDA trace CSV.GZ import, kernel selection and invalid summary isolation')
   assert.deepEqual(errors, [])
   console.log('PASS · independent rank traces, gzip, 16-file limit and preservation after failed import')
 } finally {

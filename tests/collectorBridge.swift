@@ -149,6 +149,8 @@ private final class Log {
         let observation: Object = ["started": 8192, "scope": "owner", "family": "Qwen",
             "launcher": "Megatron", "cpu": 215.7, "sm": 0, "mem": 31, "smAt": 80, "tp": 2,
             "heads": 32, "layers": 48, "step": 7, "loss": 0.419, "lr": 0.001, "total": 200,
+            "rank": 0, "world": 8, "runId": "00112233445566778899aabb", "config": true,
+            "phase": "forward", "activeLayer": 0,
             "logAt": 91, "output": "file", "text": "private", "args": "private", "paths": "private"]
         var withJob = body
         withJob["processes"] = [["pid": 9, "gpu": 0, "name": "python", "observation": observation] as Object]
@@ -158,15 +160,21 @@ private final class Log {
         precondition(job["sm"] as? Double == 0 && job["mem"] as? Double == 31)
         precondition(job["loss"] as? Double == 0.419 && job["total"] as? Int == 200)
         precondition(job["layers"] as? Int == 48 && job["family"] as? String == "Qwen")
+        precondition(job["phase"] as? String == "forward" && job["activeLayer"] as? Int == 0)
+        precondition(job["config"] as? Bool == true && job["runId"] as? String == "00112233445566778899aabb")
+        precondition(job["rank"] as? Int == 0 && job["world"] as? Int == 8)
         precondition(job["text"] == nil && job["args"] == nil && job["paths"] == nil)
         let off = ProbeWire.sample(packet, host:"fixture", interval:1, now:100, hints:false)!
         let filtered = (off["processes"] as! [Object])[0]["observation"] as! Object
         precondition(filtered["sm"] != nil && filtered["step"] == nil && filtered["family"] == nil)
+        let privateKeys = ["world", "rank", "runId", "config", "phase", "activeLayer"]
+        precondition(privateKeys.allSatisfy { filtered[$0] == nil })
         for scope in ["other","unknown"] {
             var foreign = observation
             foreign["scope"] = scope
             let restricted = JobObservation.clean(foreign,remote:100)!
             precondition(restricted["cpu"] as? Double == 215.7 && restricted["mem"] != nil)
+            precondition(privateKeys.allSatisfy { restricted[$0] == nil })
             precondition(restricted["output"] == nil && restricted["family"] == nil &&
                 restricted["loss"] == nil && restricted["tp"] == nil && restricted["step"] == nil)
         }
@@ -181,10 +189,70 @@ private final class Log {
         precondition(JobObservation.clean(observation,remote:89)?["step"] == nil)
         precondition(JobObservation.clean(observation,remote:3000,elapsed:1)?["step"] == nil)
         precondition(JobObservation.clean(observation,remote:3000,elapsed:3)?["step"] as? Int == 7)
+        let stale = JobObservation.clean(observation,remote:3000,elapsed:1)!
+        precondition(stale["config"] == nil && stale["layers"] == nil && stale["activeLayer"] == nil)
         precondition(rejectedFields["step"] == nil)
         dirty["started"] = 0
         precondition(JobObservation.clean(dirty,remote:100) == nil)
         print("✓ Job identity, timestamp bounds, ownership, field allow-list and privacy switch")
+
+        for id in ["short", "private-value-goes-here!", "00112233445566778899AABB", "00112233445566778899aab\n"] {
+            var changed = observation
+            changed["runId"] = id
+            precondition(JobObservation.clean(changed, remote:100)?["runId"] == nil)
+        }
+        for (key, val) in [("rank", 8), ("rank", -1), ("rank", true), ("world", 1), ("world", 65537)] as [(String, Any)] {
+            var changed = observation
+            changed[key] = val
+            let row = JobObservation.clean(changed,remote:100)!
+            precondition(row["runId"] == nil && row["rank"] == nil && row["world"] == nil)
+        }
+        var phase = observation
+        phase["activeLayer"] = 48
+        phase["launcher"] = "UniAP"
+        let outOfRange = JobObservation.clean(phase,remote:100)!
+        precondition(outOfRange["activeLayer"] == nil && outOfRange["launcher"] as? String == "UniAP")
+        phase["activeLayer"] = 1
+        phase["phase"] = "optimizer"
+        precondition(JobObservation.clean(phase,remote:100)?["activeLayer"] == nil)
+        phase["phase"] = "unknown"
+        phase["config"] = 1
+        let unsupported = JobObservation.clean(phase,remote:100)!
+        precondition(unsupported["activeLayer"] == nil && unsupported["phase"] == nil && unsupported["config"] == nil)
+        print("✓ Distributed rank bounds, opaque run IDs and log-only stage evidence")
+
+        var dispatched = observation
+        for key in ["phase", "activeLayer", "runId"] { dispatched[key] = nil }
+        dispatched["experts"] = 2
+        let route: Object = ["peer": 1, "expert": 5, "tokens": 64]
+        dispatched["route"] = route
+        var sampleWithRoute = body
+        sampleWithRoute["processes"] = [["pid": 9, "gpu": 0, "name": "python", "observation": dispatched] as Object]
+        let routedPacket = ProbeWire.prefix + (try JSONSerialization.data(withJSONObject: sampleWithRoute))
+        let routed = ProbeWire.sample(routedPacket, host:"fixture", interval:1, now:100)!
+        let routedJob = (routed["processes"] as! [Object])[0]["observation"] as! Object
+        precondition(routedJob["route"] as? [String: Int] == ["peer": 1, "expert": 5, "tokens": 64])
+        precondition(JobObservation.clean(dispatched,remote:100,hints:false)?["route"] == nil)
+        precondition(JobObservation.clean(dispatched,remote:3000,elapsed:1)?["route"] == nil)
+        for (key, val) in ["phase":"forward", "activeLayer":0, "scope":"other", "output":"tty",
+                           "rank":8, "world":1, "step":-1, "logAt":101] as Object {
+            var changed = dispatched
+            changed[key] = val
+            let result = JobObservation.clean(changed,remote:100)!
+            precondition(result["route"] == nil && result["phase"] == nil)
+        }
+        for (key, val) in [("peer", 8), ("peer", -1), ("expert", 65536), ("tokens", 2147483648),
+                           ("tokens", -1), ("tokens", true), ("tokens", 2.0), ("tokens", "3"),
+                           ("text", "private")] as [(String, Any)] {
+            var invalid = route
+            invalid[key] = val
+            dispatched["route"] = invalid
+            precondition(JobObservation.clean(dispatched,remote:100)?["route"] == nil)
+        }
+        dispatched["route"] = ["peer": 0, "expert": 0, "tokens": 0]
+        let local = JobObservation.clean(dispatched,remote:100)!
+        precondition(local["route"] as? [String: Int] == ["peer": 0, "expert": 0, "tokens": 0])
+        print("✓ Explicit MoE dispatch, local expert count, owner restrictions and conflicting events")
 
         let invalidMetrics = #"MF1 {"ts":10,"source":"NVML + nvidia-smi","note":"Partial GPU query.","gpus":[{"index":0,"name":"legacy","vendor":"NVIDIA","util":4294967295,"memUtil":101,"memUsed":99,"memTotal":8,"rx":-1,"tx":0,"powerLimit":0},{"index":2,"name":"fixture","vendor":"NVIDIA","util":100,"memUsed":0,"memTotal":32}],"processes":null,"system":{"cpu":-1,"cores":8,"swapTotal":0,"swapUsed":0}}"#
         let partial = ProbeWire.sample(Data(invalidMetrics.utf8), host: "sample", interval: 1, now: 10)!

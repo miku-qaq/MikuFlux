@@ -7,7 +7,20 @@ enum JobObservation {
     private static let families = Set(["Llama", "Qwen", "Mixtral", "Mistral", "GPT", "BERT",
         "DeepSeek", "T5", "Gemma", "Falcon", "Baichuan", "Bloom", "GLM", "OPT", "ViT",
         "ResNet", "Stable Diffusion"])
-    private static let launchers = Set(["Megatron", "DeepSpeed", "torchrun", "Transformers", "Accelerate", "PyTorch"])
+    private static let launchers = Set(["Megatron", "DeepSpeed", "torchrun", "Transformers", "Accelerate", "PyTorch", "UniAP"])
+
+    private static func dispatch(_ value: Any?, world: Int) -> [String: Int]? {
+        guard let route = value as? Object, route.count == 3 else { return nil }
+        func count(_ key: String, limit: Int) -> Int? {
+            guard let n = route[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                  !CFNumberIsFloatType(n), let i = Int(exactly: n), i >= 0, i < limit else { return nil }
+            return i
+        }
+        // A configured expert count can be local. Keep the original reported ID.
+        guard let expert = count("expert", limit: 65536), let peer = count("peer", limit: world),
+              let tokens = count("tokens", limit: 1 << 31) else { return nil }
+        return ["expert": expert, "peer": peer, "tokens": tokens]
+    }
 
     static func clean(_ value: Any?, remote: Int, hints: Bool = true, elapsed: Double? = nil) -> Object? {
         guard let row = value as? Object else { return nil }
@@ -31,12 +44,16 @@ enum JobObservation {
             if job["sm"] != nil || job["mem"] != nil { job["smAt"] = t }
         }
         guard scope == "owner", hints else { return job }
-        if let family = row["family"] as? String, families.contains(family) { job["family"] = family }
         if let launcher = row["launcher"] as? String, launchers.contains(launcher) { job["launcher"] = launcher }
-        for key in ["layers", "heads", "experts", "tp", "pp", "dp", "ep", "cp"] {
-            job[key] = integer(key, max: 65536)
+        if let world = integer("world", max: 65536, min: 2),
+           let rank = integer("rank", max: world - 1, min: 0) {
+            job["rank"] = rank
+            job["world"] = world
+            if let id = row["runId"] as? String, id.utf8.count == 24,
+               id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) {
+                job["runId"] = id
+            }
         }
-        for key in ["hidden", "seq", "batch"] { job[key] = integer(key, max: 1 << 30) }
         if let output = row["output"] as? String, ["file", "pipe", "tty", "unavailable"].contains(output) {
             job["output"] = output
         }
@@ -49,7 +66,29 @@ enum JobObservation {
             job["total"] = integer("total", min: Swift.max(1, step))
             job["loss"] = amount("loss", 1e12)
             job["lr"] = amount("lr", 1e12)
+            if row["route"] != nil {
+                if row["phase"] == nil, row["activeLayer"] == nil, let world = job["world"] as? Int {
+                    job["route"] = dispatch(row["route"], world: world)
+                }
+            } else if let phase = row["phase"] as? String, ["forward", "backward", "optimizer"].contains(phase) {
+                job["phase"] = phase
+                if phase != "optimizer" {
+                    let count = integer("layers", max: 65536) ?? 65536
+                    job["activeLayer"] = integer("activeLayer", max: count - 1, min: 0)
+                }
+            }
         }
+        // Merged dimensions can include a log dump. Drop the entire merged
+        // set when its file predates the process, even on a second store pass.
+        if let marker = row["config"] as? NSNumber, CFGetTypeID(marker) == CFBooleanGetTypeID(), marker.boolValue {
+            guard job["step"] != nil else { return job }
+            job["config"] = true
+        }
+        if let family = row["family"] as? String, families.contains(family) { job["family"] = family }
+        for key in ["layers", "heads", "experts", "tp", "pp", "dp", "ep", "cp"] {
+            job[key] = integer(key, max: 65536)
+        }
+        for key in ["hidden", "seq", "batch"] { job[key] = integer(key, max: 1 << 30) }
         return job
     }
 }

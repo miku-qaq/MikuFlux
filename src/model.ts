@@ -62,7 +62,9 @@ export function merge(history: Sample[], incoming: Sample[], from: number) {
 export function append(history: Sample[], s: Sample, span: number) {
   if (history.length && s.ts <= history[history.length - 1].ts) return merge(history, [s], s.ts - span)
   const drop = nearestBefore(history, s.ts - span)
-  return [...(drop >= 0 ? history.slice(drop + 1) : history), s]
+  const next = history.slice(drop + 1)
+  next.push(s)
+  return next
 }
 export const csv = (rows: Sample[]) => {
   const fields = [

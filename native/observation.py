@@ -1,4 +1,6 @@
 """Bounded parsers for training observations. No I/O or state between samples."""
+import hashlib as _obs_hashlib
+import json as _obs_json
 import math as _obs_math
 import re as _obs_re
 
@@ -44,8 +46,13 @@ _OBS_LAUNCH = {
     "run_summarization": "Transformers", "run_translation": "Transformers",
     "run_clm_no_trainer": "Transformers", "run_mlm_no_trainer": "Transformers",
     "run_glue_no_trainer": "Transformers", "run_qa": "Transformers", "run_ner": "Transformers",
+    "uniap": "UniAP", "train_uniap": "UniAP", "uniap_train": "UniAP",
 }
 _OBS_PRETRAIN = {"pretrain_gpt": "GPT", "pretrain_bert": "BERT", "pretrain_t5": "T5"}
+_OBS_DISTRIBUTED = {
+    "rank": "rank", "global-rank": "rank", "world-size": "world",
+    "run-id": "runId", "rdzv-id": "runId", "distributed-run-id": "runId",
+}
 
 
 def _obs_family(value):
@@ -86,7 +93,24 @@ def _obs_entry(args):
     return (entry[:-3] if entry.endswith(".py") else entry), index
 
 
-def observation_args(data):
+def _obs_arg_value(field, token):
+    if field == "family":
+        return _obs_family(token)
+    if field == "runId":
+        # Generic defaults, hostnames and short IDs cannot identify a run.
+        # Return a stable, bounded pseudonym so peers can match across hosts.
+        if (_obs_re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{11,127}", token)
+                and _obs_re.search(r"[a-zA-Z]", token) and _obs_re.search(r"[0-9]", token)):
+            return _obs_hashlib.blake2s(token.encode("ascii"), digest_size=12).hexdigest()
+        return None
+    limit = 2 ** 30 if field in ("hidden", "seq", "batch") else 65536
+    if _obs_re.fullmatch(r"[0-9]{1,10}", token):
+        value = int(token)
+        if (0 if field == "rank" else 1) <= value <= limit:
+            return value
+
+
+def observation_args(data, config=None):
     """Parse a complete /proc/PID/cmdline, with the last NUL delimiter intact."""
     if not isinstance(data, bytes) or len(data) > 16384 or not data.endswith(b"\0"):
         return {}
@@ -116,25 +140,31 @@ def observation_args(data):
             val = args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else ""
         if key == "deepspeed" and (val or not sep) and val.lower() not in ("false", "0", "none"):
             result.setdefault("launcher", "DeepSpeed")
-        field = _OBS_OPTIONS.get(key)
+        field = _OBS_OPTIONS.get(key) or _OBS_DISTRIBUTED.get(key)
         if not field or field in blocked:
             continue
-        if field == "family":
-            value = _obs_family(val)
-        else:
-            limit = 2 ** 30 if field in ("hidden", "seq", "batch") else 65536
-            value = int(val) if _obs_re.fullmatch(r"[0-9]{1,10}", val) else None
-            # Some trainers accept a list of expert counts for different layers.
-            if (field == "experts" and not sep and i + 2 < len(args)
-                    and _obs_re.fullmatch(r"[0-9]+", args[i + 2])):
-                value = None
-            if value is None or not 1 <= value <= limit:
-                value = None
+        value = _obs_arg_value(field, val)
+        # Some trainers accept a list of expert counts for different layers.
+        if (field == "experts" and not sep and i + 2 < len(args)
+                and _obs_re.fullmatch(r"[0-9]+", args[i + 2])):
+            value = None
         if value is None or (field in result and result[field] != value):
             blocked.add(field)
             result.pop(field, None)
         else:
             result[field] = value
+    if not (2 <= result.get("world", 0) and 0 <= result.get("rank", -1) < result["world"]):
+        for key in ("rank", "world", "runId"):
+            result.pop(key, None)
+    # Logs can be shared by multiple workers. Never infer distributed identity
+    # from their contents or fill flags that the CLI declared ambiguously.
+    if config and not any(key in result and result[key] != value for key, value in config.items()):
+        for key, value in config.items():
+            if key in _OBS_OPTIONS.values() and key not in result and key not in blocked:
+                checked = _obs_arg_value(key, str(value))
+                if checked is not None and checked == value:
+                    result[key] = checked
+                    result["config"] = True
     if entry in _OBS_PRETRAIN and "family" not in blocked:
         result.setdefault("family", _OBS_PRETRAIN[entry])
     return result
@@ -171,6 +201,15 @@ _OBS_METRIC = _obs_re.compile(
     r"(?:\s*[:=]\s*|\s+(?=[+.0-9-]|nan\b|inf\b))", _obs_re.I)
 _OBS_VALUE = _obs_re.compile(_OBS_NUM + r"(?=$|[ \t])")
 _OBS_LR_LIST = _obs_re.compile(r"\[\s*(" + _OBS_NUM + r")\s*\](?=$|[ \t])")
+_OBS_EVENT = _obs_re.compile(
+    r"((?:train[ _/-])?phase|layer[ _-](?:index|idx))(?:\s*[:=]\s*|\s+)(\S*)", _obs_re.I)
+_OBS_EVENT_FIELDS = {
+    "phase": "phase", "train_phase": "phase", "train/phase": "phase",
+    "layer_idx": "activeLayer", "layer_index": "activeLayer",
+}
+_OBS_PHASES = {
+    "forward": "forward", "backward": "backward", "optimizer": "optimizer", "optimizer_step": "optimizer",
+}
 _OBS_ANOTHER = _obs_re.compile(
     r"(?<![a-z0-9])(?:step|current[ _-]steps|(?<!time per )iteration|iter)(?=\s*[:=\[]|\s+[0-9])", _obs_re.I)
 _OBS_EVAL = _obs_re.compile(
@@ -179,7 +218,35 @@ _OBS_EVAL = _obs_re.compile(
 
 
 def _obs_put(row, key, token):
-    field = _OBS_FIELDS.get(key.lower().replace("-", "_").replace(" ", "_"))
+    key = key.lower().replace("-", "_").replace(" ", "_")
+    if key == "event" and token in ('"moe_dispatch"', "'moe_dispatch'"):
+        row["_dispatch"] = True
+        return True
+    if key in ("rank", "global_rank"):
+        # Private disambiguation only. A log cannot establish PID identity.
+        rank = int(token) if _obs_re.fullmatch(r"[0-9]{1,5}", token) else -1
+        row["_rank"] = rank if "_rank" not in row and rank < 65536 else -1
+        return True
+    if "rank" in key:
+        # A local rank or an unrecognised rank alias cannot bind a phase to
+        # a worker. MoE peer_rank is checked separately as the destination.
+        row["_rank"] = -1
+        return True
+    field = _OBS_EVENT_FIELDS.get(key)
+    if field:
+        # An ambiguous annotation must not hide a newer, otherwise valid step
+        # and leave a stale layer visible. Keep a sentinel until end of line.
+        value = None
+        if field not in row:
+            if field == "phase":
+                if token[:1] in ("'", '"'):
+                    token = token[1:-1]
+                value = _OBS_PHASES.get(token.lower().replace("-", "_").replace(" ", "_"))
+            elif _obs_re.fullmatch(r"[0-9]{1,5}", token) and int(token) < 65536:
+                value = int(token)
+        row[field] = value
+        return True
+    field = _OBS_FIELDS.get(key)
     if not field:
         return True
     if field in row or len(token) > 48 or not _obs_re.fullmatch(_OBS_NUM, token):
@@ -243,6 +310,8 @@ def _obs_text(text):
             header["total"] and not _obs_put(row, "total", header["total"])):
         return {}
     tail = text[header.end():]
+    if "rank" in tail.lower():
+        row["_rank"] = -1
     if tail.startswith(":"):
         tail = tail[1:]
     if (tail.lstrip().lower().startswith(("/", "of ")) or _obs_re.search(r"(?<=[0-9]),[0-9]", text)
@@ -255,6 +324,11 @@ def _obs_text(text):
     for part in parts:
         part = part.strip()
         while part:
+            event = _OBS_EVENT.match(part)
+            if event:
+                _obs_put(row, event[1], event[2])
+                part = part[event.end():].lstrip()
+                continue
             key = _OBS_METRIC.match(part)
             if not key:
                 break
@@ -268,15 +342,118 @@ def _obs_text(text):
     return row
 
 
-def observation_log(data):
+_OBS_CONFIG_START = _obs_re.compile(
+    br"^[ \t]*(?:\[[^]\n]{1,128}\][ \t]*){0,4}"
+    br"(?:(?:[0-9-]{10}[ T][0-9:,.]{8,16}[ \t]+>>[ \t]*)?"
+    br"model[ _-]config(?:[ \t]+[a-z0-9_]{1,128}config)?[ \t]*[:=]?[ \t]*(?=\{)"
+    br"|-{3,}[ \t]+arguments[ \t]+-{3,}[ \t]*\r?$)", _obs_re.M | _obs_re.I)
+_OBS_CONFIG_END = _obs_re.compile(br"^[ \t]*-{3,}[ \t]+end of arguments[ \t]+-{3,}[ \t]*\r?$",
+                                  _obs_re.M | _obs_re.I)
+_OBS_DOTTED = _obs_re.compile(r"^[ \t]*([a-z0-9_.-]{1,80})[ \t]+\.{2,}[ \t]+(\S+)[ \t]*\r?$", _obs_re.M)
+
+
+def _obs_unique(pairs):
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError("duplicate key")
+    return row
+
+
+def _obs_log_config(data):
+    """Only a complete, labelled model dump in this already-read output."""
+    match = None
+    for match in _OBS_CONFIG_START.finditer(data):
+        pass
+    if not match:
+        return {}
+    content = data[match.end():]
+    try:
+        if content.startswith(b"{"):
+            # Decode one object and require the object to end on its own
+            # line. Ignore nested metadata, paths and non-scalar values.
+            text = content.decode("utf-8")
+            decoder = _obs_json.JSONDecoder(object_pairs_hook=_obs_unique)
+            obj, end = decoder.raw_decode(text)
+            if text[end:].partition("\n")[0].strip():
+                return {}
+            pairs = obj.items()
+        else:
+            end = _OBS_CONFIG_END.search(content)
+            if not end:
+                return {}
+            pairs = _OBS_DOTTED.findall(content[:end.start()].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, OverflowError, RecursionError):
+        return {}
+    config = {}
+    for key, token in pairs:
+        field = _OBS_OPTIONS.get(key.replace("_", "-"))
+        if not field or type(token) not in (int, str):
+            continue
+        value = _obs_arg_value(field, str(token))
+        if value is None:
+            continue
+        if field in config and config[field] != value:
+            return {}
+        config[field] = value
+    # A single model name or batch size is insufficient evidence.
+    return config if len({"layers", "hidden", "heads", "family"} & set(config)) >= 2 else {}
+
+
+def _obs_dispatch(text, rank, world):
+    """One explicit global-rank dispatch, never inferred from a peer or name."""
+    if type(rank) is not int or type(world) is not int or not (2 <= world <= 65536 and 0 <= rank < world):
+        return None
+    try:
+        # The surrounding step parser also supports Python-style dictionaries.
+        # Require actual JSON, unique keys and the exact route vocabulary here.
+        record = _obs_json.loads(text, object_pairs_hook=_obs_unique)
+    except (ValueError, OverflowError, RecursionError):
+        return None
+    allowed = {"event", "step", "global_step", "rank", "global_rank", "world_size",
+               "expert_id", "peer_rank", "tokens", "total", "lr", "loss"}
+    if (record.get("event") != "moe_dispatch" or not record.keys() <= allowed
+            or len(record.keys() & {"rank", "global_rank"}) != 1
+            or len(record.keys() & {"step", "global_step"}) != 1):
+        return None
+    source = record.get("global_rank", record.get("rank"))
+    size = record.get("world_size", world)
+    peer, expert, tokens = record.get("peer_rank"), record.get("expert_id"), record.get("tokens")
+    if (all(type(value) is int for value in (source, size, peer, expert, tokens))
+            and source == rank and size == world and 0 <= peer < world
+            and 0 <= expert <= 65535 and 0 <= tokens <= 2 ** 31 - 1):
+        # The expert count can be local to one rank. Do not treat it as an
+        # upper bound, remap IDs or sum counts across repeated log tails.
+        return dict(peer=peer, expert=expert, tokens=tokens)
+
+
+_OBS_RANK_PREFIX = _obs_re.compile(
+    r"\[\s*(?:global[ _-]?)?rank\s*[:=_]?\s*([0-9]{1,5})\s*\]|(?:^|\s)rank\s*([0-9]{1,5})\s*[:|]", _obs_re.I)
+
+
+def _obs_phase_matches(prefix, record_rank, rank):
+    if record_rank is not None and record_rank != rank:
+        return False
+    if "rank" not in prefix.lower():
+        return True
+    # Remove only exact, matching global labels. Other spellings (including
+    # local_rank) are ambiguous, even if their numeric part happens to agree.
+    def matched(m):
+        return "" if int(m[1] or m[2]) == rank else m[0]
+    return "rank" not in _OBS_RANK_PREFIX.sub(matched, prefix).lower()
+
+
+def observation_log(data, rank=None, world=None):
     """Newest complete training record only. The caller removes the leading fragment."""
     if not isinstance(data, bytes) or len(data) > 32768:
         return {}
-    for raw in reversed(data.split(b"\n")[:-1]):
+    lines = data.split(b"\n")
+    for index in range(len(lines) - 2, -1, -1):
+        raw = lines[index]
         if not raw or len(raw) > 4096:
             continue
         try:
-            text = raw.decode("utf-8").rstrip("\r").rsplit("\r", 1)[-1].strip()
+            source = raw.decode("utf-8").rstrip("\r")
+            text = source.rsplit("\r", 1)[-1].strip()
         except UnicodeDecodeError:
             continue
         text = _obs_re.sub(r"\x1b\[[0-9;]{0,32}m", "", text)
@@ -288,5 +465,22 @@ def observation_log(data):
         text = text[prefix.end():].strip()
         row = _obs_dict(text) if text.startswith("{") else _obs_text(text)
         if "step" in row and ("total" not in row or row["total"] >= max(1, row["step"])):
+            # A shared log may report another rank's step. Do not light a
+            # worker's layer when it conflicts with the explicit global rank.
+            record_rank = row.pop("_rank", None)
+            if row.pop("_dispatch", False):
+                # Only the entire JSON line, never a terminal redraw or a
+                # prefixed fragment from a combined multi-rank log.
+                route = _obs_dispatch(text, rank, world) if source.strip(" \t") == text else None
+                if route is not None:
+                    row["route"] = route
+                row.pop("phase", None)
+            elif not row.get("phase") or not _obs_phase_matches(prefix[0], record_rank, rank):
+                row.pop("phase", None)
+            if row.get("phase") not in ("forward", "backward") or row.get("activeLayer") is None:
+                row.pop("activeLayer", None)
+            config = _obs_log_config(b"\n".join(lines[:index]))
+            if config:
+                row["config"] = config
             return row
     return {}

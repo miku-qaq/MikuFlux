@@ -73,7 +73,7 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
     }
     self.send(event)
   }
-  private func withStore(_ work: @escaping (Store) throws -> Void) {
+  private func withStore(failure: (() -> Void)? = nil, _ work: @escaping (Store) throws -> Void) {
     storage.async { [self] in
       do {
         if db == nil {
@@ -88,9 +88,43 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
           db = try Store(url: root.appendingPathComponent(directory + "/samples.sqlite"))
         }
         if let db { try work(db) }
-      } catch { send(["type": "warning", "message": "SQLite · " + error.localizedDescription]) }
+      } catch {
+        if let failure { failure() }
+        else { send(["type": "warning", "message": "SQLite · " + error.localizedDescription]) }
+      }
     }
   }
+  // One outstanding WebKit message per query. A long history cannot fill
+  // the main queue with every JSON batch before the UI has decoded page one.
+  private func sendHistory(_ request: Progress, host: String, id: Int, start: Int, end: Int) {
+    let failed: () -> Void = { [weak self] in
+      guard !request.isCancelled else { return }
+      self?.send(["type": "history", "id": id, "host": host, "failed": true])
+    }
+    withStore(failure: failed) { [weak self] db in
+      guard !request.isCancelled else { return }
+      let page = try db.page(host: host, start: start, end: end)
+      DispatchQueue.main.async { [weak self] in
+        guard let self, !request.isCancelled else { return }
+        let event: Object = ["type": "history", "id": id, "host": host,
+                             "lines": page.lines, "done": page.next == nil]
+        self.web.callAsyncJavaScript(
+          "window.receive?.(event)", arguments: ["event": event], in: nil, in: .page
+        ) { [weak self] result in
+          guard let self, !request.isCancelled else { return }
+          switch result {
+          case .success:
+            if let next = page.next {
+              self.sendHistory(request, host: host, id: id, start: next, end: end)
+            }
+          case .failure:
+            failed()
+          }
+        }
+      }
+    }
+  }
+
   private func send(_ event: Object) {
     DispatchQueue.main.async { [weak self] in
       self?.web?.callAsyncJavaScript(
@@ -391,15 +425,7 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
       historyRequest?.cancel()
       let request = Progress(totalUnitCount: 1)
       historyRequest = request
-      withStore { [weak self] db in
-        guard let self, !request.isCancelled else { return }
-        defer { send(["type": "history", "id": id, "host": host, "done": true]) }
-        try db.read(host: host, start: start, end: end) { batch in
-          if request.isCancelled { return false }
-          self.send(["type": "history", "id": id, "host": host, "lines": batch])
-          return true
-        }
-      }
+      sendHistory(request, host: host, id: id, start: start, end: end)
     case "authorize":
       UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) {
         allowed, _ in

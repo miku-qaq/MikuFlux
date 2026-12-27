@@ -1,7 +1,7 @@
 {
   "name": "mikuflux",
   "private": true,
-  "version": "0.7.1",
+  "version": "0.8.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
@@ -9,6 +9,7 @@
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "app": "bash scripts/build.sh",
     "dmg": "bash scripts/build.sh --dmg",
+    "release": "bash scripts/build.sh --release",
     "verify": "bash scripts/verify.sh",
     "qa": "bash tests/desktop.sh"
   },

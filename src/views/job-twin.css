@@ -380,3 +380,41 @@
   font-size: 11px;
   margin-top: 4px;
 }
+.jt-events {
+  margin: 14px 0 10px;
+}
+.jt-events > div {
+  max-height: 78px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.jt-events button {
+  display: grid;
+  align-items: center;
+  grid-template-columns: max-content 1fr max-content;
+  width: 100%;
+  min-height: 26px;
+  gap: 7px;
+  padding: 3px 4px;
+  border-radius: 5px;
+  font: 11px var(--mono);
+  color: var(--secondary);
+  text-align: left;
+}
+.jt-events button:hover {
+  background: var(--active-bg);
+}
+.jt-events span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jt-events b {
+  font-weight: 550;
+  color: var(--teal);
+}
+.jt-events [data-phase='backward'] b {
+  color: var(--blue);
+}
+.jt-events [data-phase='optimizer'] b {
+  color: var(--purple);
+}

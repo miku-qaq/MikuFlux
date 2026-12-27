@@ -44,7 +44,7 @@ export type Event =
       retrying?: boolean
     }
   | { type: 'sample'; sample: Sample }
-  | { type: 'history'; id: number; host: string; lines?: string[]; done?: boolean }
+  | { type: 'history'; id: number; host: string; lines?: string[]; done?: boolean; failed?: boolean }
   | { type: 'permission' | 'visible'; value: boolean }
   | { type: 'settings' }
   | { type: 'warning'; message: string }
