@@ -27,6 +27,8 @@
 ## 外观
 
 - 原生窗口从 UserDefaults 的 `MikuFluxAppearance` 读取 `system`、`light` 或 `dark`。默认值为 `system`。应用观察 `NSApp.effectiveAppearance`，固定外观仅覆盖窗口及相关界面，所以改回跟随系统时能获得当前系统外观。菜单栏图标沿用系统模板图。
+- [statusMenu.ts](../src/statusMenu.ts) 仅从实时主机列表提取菜单摘要。按可测卡求平均值，缺失进程表时不显示集群空闲数。只把当前主机、已连接和有连接状态的主机交给原生层，最多 64 行，合计按所有在线主机计算。任务摘要复用 `jobsAt` 的排序和 `verifiedProgress` 的日志校验，不发送命令、用户名、设备 UUID、原始日志和错误详情。
+- [StatusMenu.swift](../native/StatusMenu.swift) 复用同一个状态项与浮层，展开时才刷新 [SwiftUI 面板](../native/StatusPanel.swift)。菜单栏显示选项保存在 `MikuFluxMenuDisplay`。由 [ApplicationMenus.swift](../native/ApplicationMenus.swift) 管理应用命令和页面勾选。带主机名的跳转由界面再次检查在线状态，清除旧的历史游标并进入实时孪生，不发起 SSH 连接。
 - 原生容器用 WKUserScript 在文档解析之前注入选择和系统外观。[appearance.js](../public/appearance.js) 在样式和 React 之前写入根元素的 `data-appearance` 和 `data-theme`。浏览器开发版从已有 `mf-preferences` 读取选择，用媒体查询识别系统外观。
 - [theme.ts](../src/theme.ts) 订阅外观变化。只有用户偏好变化或页面初始化时发出 `appearance` 消息，系统外观变化单独更新实际颜色。[style.css](../src/style.css) 提供面板、文字和曲线色值。三维场景、ECharts 和 Trace 画布按当前外观重绘，不重建数据源或切换监控页面。
 - `npm run qa` 使用独立的 `app.mikuflux.qa` 偏好域和 `MikuFluxQA/samples.sqlite`，只在验收进程内模拟 macOS 外观变化。最后一个独立验收进程通过 [jobDesktop.swift](../tests/jobDesktop.swift) 接收构造的本地历史，跳过数据库和真实连接，检查 WebKit 合成画面。正式应用不包含验收入口。

@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { demoSample, servers, type Scenario } from './demo'
 import { message, Watcher, type Alarm, type Rules } from './alerts'
-import { send, type Event, type Clip } from './desktop'
+import { send, type Event, type Clip, type MenuNavigation } from './desktop'
 import { append, merge, nearestBefore } from './model'
 import type { Lang, Host, Sample } from './types'
 
@@ -19,6 +19,7 @@ interface Options {
   range: number
   rules: Rules
   settings: () => void
+  navigate: (event: MenuNavigation) => void
   warn: (s: string) => void
 }
 interface Session extends Host {
@@ -217,6 +218,9 @@ export function useSources(options: Options) {
         case 'settings':
           o.settings()
           break
+        case 'navigate':
+          o.navigate(e)
+          break
         case 'permission':
           if (!e.value) o.warn(o.lang === 'zh' ? '系统通知权限未开启' : 'Notifications are disabled in macOS')
           break
@@ -273,8 +277,10 @@ export function useSources(options: Options) {
     setLoading(true)
     send('history', { host, start: end - historySpan, end, id: pending.current.id })
   }, [historySpan, host, demo, archiveEnd, clip])
+  const source = demo ? mock : fleet
+  const hosts = useMemo(() => Object.values(source), [source])
   return {
-    hosts: Object.values(demo ? mock : fleet),
+    hosts,
     alarms,
     archive: clip && archive?.clip === clip ? archive.rows : undefined,
     visible,

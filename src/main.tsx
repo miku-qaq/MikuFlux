@@ -18,9 +18,10 @@ import {
   Waypoints,
   X,
 } from 'lucide-react'
-import { native, send, type Clip } from './desktop'
+import { native, send, type Clip, type MenuNavigation } from './desktop'
 import { servers, type Scenario } from './demo'
-import { avg, fmt, lookup, nearestBefore, online, stamp, summary, torchDevice } from './model'
+import { fmt, lookup, nearestBefore, online, stamp, torchDevice } from './model'
+import { statusMenu } from './statusMenu'
 import { connectionHelp } from './connectionHelp'
 import { useSources } from './useSources'
 import { canConnect, connectionLabel, Guard, Icon, Select, statusText } from './ui'
@@ -128,7 +129,12 @@ function App() {
     },
     jobHints: cfg.jobHints,
     rules: cfg.rules,
-    settings: () => prefs(true),
+    settings: () => {
+      openLibrary(false)
+      help(false)
+      prefs(true)
+    },
+    navigate: menuNavigate,
     warn,
   })
   const cluster = !name
@@ -173,8 +179,6 @@ function App() {
   const logical = logicMode && !cluster && !inJob && !!sample?.gpus.length && !fabric
   const currentLink = link && sample?.links.find((l) => l.from === link.from && l.to === link.to)
   const active = hosts.filter(online)
-  const devices = active.flatMap((h) => h.sample!.gpus)
-  const totalIdle = active.reduce((n, h) => n + (summary(h.sample).idle ?? 0), 0)
   const isTwin = page === 'twin'
   const all = z ? '所有服务器' : 'All Servers'
   const live = at == null
@@ -269,10 +273,10 @@ function App() {
     if (id != null && !narrow) setRight(true)
     if (focus) angle('focus')
   }
-  function pick(n: string, go = true) {
+  function pick(n: string, go = true, forceLive = false) {
     opening.current = false
     if (small) collapse(true)
-    if (n === name && archiveEnd && !(fleetView && host?.sample)) {
+    if (!forceLive && n === name && archiveEnd && !(fleetView && host?.sample)) {
       setPage('twin')
       return
     }
@@ -306,6 +310,19 @@ function App() {
       setOpenedTrace(true)
     }
     setPage(next)
+  }
+  function menuNavigate({ page: next, host: target }: MenuNavigation) {
+    // A row may disappear while the native popover is open. Only a live row
+    // can reset a recording or switch tasks. Never initiate a connection here.
+    if (target !== undefined && (next !== 'twin' || !active.some((h) => h.name === target))) return
+    if (next === 'recordings' ? demo : !nav.some(([id]) => id === next)) return
+    opening.current = false
+    prefs(false)
+    help(false)
+    openLibrary(next === 'recordings')
+    if (next === 'recordings') return
+    if (target !== undefined) pick(target, true, true)
+    else navigate(next)
   }
   function mode(v: boolean) {
     opening.current = false
@@ -402,25 +419,24 @@ function App() {
   useEffect(() => {
     if (native) send('recent', { hours: cfg.hours })
   }, [])
+  const lastMenu = useRef('')
   useEffect(() => {
-    const idleKnown = active.every((h) => h.sample?.processes != null)
-    const util = fmt(avg(devices.map((g) => g.util)), '%')
-    const detail =
-      (demo ? 'DEMO · ' : '') +
-      active.length +
-      (z ? ' 台在线 · ' : ' online · ') +
-      (idleKnown ? totalIdle : '—') +
-      (z ? ' 卡空闲' : ' idle') +
-      ' · ' +
-      util +
-      ' · ' +
-      (name || all) +
-      (host ? ' ' + statusText(host.status, lang) : '')
-    send('menu', {
-      text: demo ? ' DEMO' : ' ' + active.length + ' / ' + (idleKnown ? totalIdle : '—') + ' · ' + util,
-      detail,
-    })
-  }, [hosts, name, lang, demo])
+    if (!native) return
+    const menu = statusMenu(hosts, { demo, lang, selected: name, page, alerts: alarms.length })
+    const now = menu.hosts.find((h) => h.name === name)
+    const detail = [
+      ...(demo ? ['DEMO'] : []),
+      menu.online + (z ? ' 台在线' : ' online'),
+      (menu.idle ?? '—') + (z ? ' 卡空闲' : ' idle'),
+      (z ? '平均利用率 ' : 'Avg. utilization ') + fmt(menu.util, '%'),
+      (name || all) + (now ? ' ' + statusText(now.status, lang) : ''),
+    ].join(' · ')
+    const payload = { ...menu, detail }
+    const key = JSON.stringify(payload)
+    if (key === lastMenu.current) return
+    lastMenu.current = key
+    send('menu', payload)
+  }, [hosts, name, lang, demo, page, alarms.length])
   useEffect(() => {
     if (!warning) return
     const id = setTimeout(() => warn(''), 6000)

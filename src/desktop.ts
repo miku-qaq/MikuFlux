@@ -1,4 +1,5 @@
 import type { Host, Sample } from './types'
+import type { Page } from './Sidebar'
 import { csv } from './model'
 export interface TrainingResult {
   parameters: number
@@ -29,7 +30,13 @@ export interface RecordingPage {
   windows: Recording[]
   more: boolean
 }
+export type MenuNavigation = {
+  type: 'navigate'
+  page: Page | 'recordings'
+  host?: string
+}
 export type Event =
+  | MenuNavigation
   | RecordingPage
   | StreamMessage
   | { type: 'training'; id: number; result: TrainingResult }

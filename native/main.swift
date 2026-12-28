@@ -48,14 +48,14 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
   typealias Object = [String: Any]
   private var window: NSWindow!
   private var web: WKWebView!
-  private var item: NSStatusItem!
-  private var info = NSMenuItem()
+  private var appMenus: ApplicationMenus?
+  private var statusMenu: StatusMenu?
+  private var menuSnapshot = MenuSnapshot.empty
   private var background = false
   private let storage = DispatchQueue(label: "MikuFlux.history", qos: .utility)
   private var db: Store?
   private var historyRequest: Progress?
   private var trainingActive = false
-  private var current = "MikuFlux"
   private var lang = "zh"
   private var appearanceMode =
     AppearanceMode(rawValue: UserDefaults.standard.string(forKey: AppearanceMode.key) ?? "")
@@ -132,17 +132,12 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
         completionHandler: nil)
     }
   }
-  private func menuItem(_ text: String, _ selector: Selector, _ key: String = "") -> NSMenuItem {
-    let it = NSMenuItem(title: text, action: selector, keyEquivalent: key)
-    if responds(to: selector) { it.target = self }
-    return it
-  }
   private func updateMenuAppearance() {
     NSApp.mainMenu?.appearance = window.appearance
     for entry in NSApp.mainMenu?.items ?? [] {
       entry.submenu?.appearance = window.appearance
     }
-    // The menu bar status item retains its template image and system appearance.
+    statusMenu?.applyAppearance(window.appearance)
   }
   private func updateAppearance() {
     // Always read the app's appearance, even while the window has an explicit override.
@@ -217,56 +212,41 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
     }
     window.center()
     window.setFrameAutosaveName("MikuFlux")
-    item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    let image = NSImage(contentsOf: Bundle.main.resourceURL!.appendingPathComponent("Menu.png"))
-    image?.size = NSSize(width: 18, height: 18)
-    image?.isTemplate = true
-    item.button?.image = image
-    item.button?.imagePosition = .imageLeading
-    item.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+    statusMenu = StatusMenu { [weak self] action in
+      switch action {
+      case .show: self?.show()
+      case .settings: self?.settings()
+      case .quit: NSApp.terminate(nil)
+      case .page(let page): self?.navigate(page)
+      case .host(let host): self?.navigate("twin", host: host)
+      case .display: break // handled inside the status item
+      }
+    }
     menus()
     UNUserNotificationCenter.current().delegate = self
     show()
     web.load(URLRequest(url: URL(string: "mikuflux://app/index.html")!))
   }
   private func menus() {
-    let en = lang == "en"
-    let bar = NSMenu()
-    let appMenu = NSMenu()
-    let edit = NSMenu()
-    let view = NSMenu()
-    bar.addItem(withTitle: "MikuFlux", action: nil, keyEquivalent: "").submenu = appMenu
-    appMenu.addItem(menuItem(en ? "About MikuFlux" : "关于 MikuFlux", #selector(about)))
-    appMenu.addItem(menuItem(en ? "Settings…" : "设置…", #selector(settings), ","))
-    appMenu.addItem(.separator())
-    appMenu.addItem(
-      menuItem(en ? "Hide MikuFlux" : "隐藏 MikuFlux", #selector(NSApplication.hide(_:)), "h"))
-    appMenu.addItem(
-      menuItem(en ? "Quit MikuFlux" : "退出 MikuFlux", #selector(NSApplication.terminate(_:)), "q"))
-    bar.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
-    for (name, key, sel) in [
-      ("Copy", "c", "copy:"), ("Cut", "x", "cut:"), ("Paste", "v", "paste:"),
-      ("Select All", "a", "selectAll:"), ("Undo", "z", "undo:"),
-    ] {
-      edit.addItem(menuItem(name, NSSelectorFromString(sel), key))
-    }
-    bar.addItem(withTitle: "Window", action: nil, keyEquivalent: "").submenu = view
-    view.addItem(menuItem(en ? "Close" : "关闭", #selector(NSWindow.performClose(_:)), "w"))
-    view.addItem(menuItem(en ? "Minimize" : "最小化", #selector(NSWindow.performMiniaturize(_:)), "m"))
-    let full = menuItem(
-      en ? "Toggle Full Screen" : "切换全屏", #selector(NSWindow.toggleFullScreen(_:)), "f")
-    full.keyEquivalentModifierMask = [.control, .command]
-    view.addItem(full)
-    NSApp.mainMenu = bar
+    let commands = ApplicationMenus(
+      english: lang == "en", about: { [weak self] in self?.about() },
+      settings: { [weak self] in self?.settings() }, show: { [weak self] in self?.show() },
+      navigate: { [weak self] page in self?.navigate(page) })
+    appMenus = commands
+    commands.install()
+    updateMenus(menuSnapshot)
     updateMenuAppearance()
-    let m = NSMenu()
-    info = NSMenuItem(title: current, action: nil, keyEquivalent: "")
-    m.addItem(info)
-    m.addItem(.separator())
-    m.addItem(menuItem(en ? "Show MikuFlux" : "显示 MikuFlux", #selector(show)))
-    m.addItem(menuItem(en ? "Settings…" : "设置…", #selector(settings)))
-    m.addItem(menuItem(en ? "Quit" : "退出", #selector(NSApplication.terminate(_:))))
-    item.menu = m
+  }
+  private func updateMenus(_ snapshot: MenuSnapshot) {
+    menuSnapshot = snapshot
+    appMenus?.update(page: snapshot.page, demo: snapshot.demo)
+    statusMenu?.update(snapshot, english: lang == "en")
+  }
+  private func navigate(_ page: String, host: String? = nil) {
+    show()
+    var event: Object = ["type": "navigate", "page": page]
+    if let host { event["host"] = host }
+    send(event)
   }
   @objc private func about() {
     NSApp.orderFrontStandardAboutPanel(nil)
@@ -275,8 +255,10 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
     }
   }
   @objc private func show() {
+    statusMenu?.close()
+    if window.isMiniaturized { window.deminiaturize(nil) }
     window.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: true)
+    NSApp.activate()
   }
   @objc private func settings() {
     show()
@@ -304,6 +286,7 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     stream.stop()
     collector.stopAll()
+    updateMenus(.empty)
     webView.reload()
   }
   func webView(
@@ -413,10 +396,7 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
           now: Int(Date().timeIntervalSince1970 * 1000))
       }
     case "menu":
-      item.button?.title = String((data["text"] as? String ?? "").prefix(32))
-      current = String((data["detail"] as? String ?? "").prefix(300))
-      info.title = current
-      item.button?.toolTip = current
+      if let snapshot = MenuSnapshot.read(data) { updateMenus(snapshot) }
     case "cancelHistory": historyRequest?.cancel()
     case "history":
       guard let start = data["start"] as? Int, let end = data["end"] as? Int,
