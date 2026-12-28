@@ -37,6 +37,7 @@ await access(join(root, 'dist', 'index.html'))
 const html = (await readFile(join(site, 'public', 'index.html'), 'utf8'))
   .replaceAll('{{version}}', version)
   .replaceAll('{{sha256}}', sha256)
+  .replaceAll('{{bytes}}', String(bytes))
   .replaceAll('{{size}}', `${(bytes / 1_000_000).toFixed(1)} MB`)
 
 const copyOptions = { recursive: true, filter: (path) => basename(path) !== '.DS_Store' }
