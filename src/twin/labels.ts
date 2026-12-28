@@ -70,6 +70,7 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
     peer?: string,
     phase?: PhaseMark['phase'],
     endpoint?: Endpoint,
+    description?: string,
   ) {
     const palette = studio[theme].label
     selected = active
@@ -140,6 +141,7 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
               ? palette.idle
               : palette.busy
     }
+    if (description != null) note = description
     const key = [theme, label, metric, color, active, note, peer, zh].join('/')
     if (key === last) return
     last = key
@@ -219,6 +221,7 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
     get height() {
       return height
     },
+    element: root,
     anchor: new T.Vector3(),
     data,
     place,

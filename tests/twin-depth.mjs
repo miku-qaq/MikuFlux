@@ -6,6 +6,10 @@ import { rig } from '../src/twin/camera'
 import { buildModel } from '../src/twin/model'
 
 export function checkDepth() {
+  return [...depthFor(false), ...depthFor(true)]
+}
+
+function depthFor(logical) {
   const renderer = new T.WebGLRenderer({ antialias: true, alpha: true })
   const width = 1372,
     height = 806
@@ -14,6 +18,7 @@ export function checkDepth() {
   const gl = renderer.getContext()
   const sample = demoSample(servers[1], 5, 'idle', 1712345025000)
   const props = {
+    logical,
     lang: 'zh',
     theme: 'light',
     sample,
@@ -38,7 +43,8 @@ export function checkDepth() {
   })
   const report = []
   try {
-    if (surfaces.length !== 11) throw Error('Expected a PCB mask and five pairs of die and memory surfaces')
+    if (surfaces.length !== (logical ? 10 : 11))
+      throw Error('Expected five die and memory pairs plus the board mask in board mode')
     model.update(0, 0, 1, undefined, true)
     view.resize(width, height, true)
     const wheel = (init) => {
@@ -77,7 +83,12 @@ export function checkDepth() {
         if (a[i] !== b[i]) changed++
         if (a[i]) drawn++
       }
-      report.push({ label, distance: +view.distance.toFixed(2), drawn, changed })
+      report.push({
+        label: (logical ? 'logic ' : 'board ') + label,
+        distance: +view.distance.toFixed(2),
+        drawn,
+        changed,
+      })
     }
     compare('five GPUs')
     wheel({ shiftKey: true, deltaX: 3, deltaY: 2 })

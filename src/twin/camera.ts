@@ -67,17 +67,17 @@ export function rig(
   }
   function bounds(az: number, elevation: number, focus: boolean) {
     const { grid } = model()
-    const { ortho, cluster } = props()
+    const { ortho, cluster, logical } = props()
     const { back, right, up } = axes(az, elevation)
-    const x = (focus ? 3.65 : grid.width) * 0.5,
-      z = (focus ? 3.06 : grid.depth) * 0.5
-    const v = Math.max(0.31, (height - (cluster ? 171 : 123)) / height)
+    const x = (focus ? (logical ? 4.35 : 3.65) : grid.width) * 0.5,
+      z = (focus ? (logical ? 3.84 : 3.06) : grid.depth) * 0.5
+    const v = Math.max(0.31, (height - (cluster ? 171 : logical && !focus ? 154 : 123)) / height)
     const u = Math.max(0.52, (width - (focus ? 66 : 79)) / width)
     let d = 1
     const points: T.Vector3[] = []
     for (const a of [-x, x])
       for (const b of [-z, z])
-        for (const c of [-0.5, cluster ? 1.1 : 0.6]) {
+        for (const c of [-0.5, cluster || logical ? 1.1 : 0.6]) {
           const corner = new T.Vector3(a, c, b)
           const point = new T.Vector3(corner.dot(right), corner.dot(up), corner.dot(back))
           points.push(point)
@@ -153,11 +153,26 @@ export function rig(
       const i = p.sample?.gpus.findIndex((g) => g.index === p.selected) ?? -1
       const slot =
         !p.cluster && i >= 0 && (action === 'focus' || p.focused) ? model().grid.slots[i] : undefined
-      let az = action === 'top' || action === 'front' ? 0 : slot?.x !== undefined ? 0.326 : standard.az
+      let az =
+        action === 'top' || action === 'front'
+          ? 0
+          : slot?.x !== undefined
+            ? 0.326
+            : p.logical
+              ? 0.245
+              : standard.az
       az += Math.round((current.az - az) / (Math.PI * 2)) * (Math.PI * 2)
       goal.az = az
       goal.elevation =
-        action === 'top' ? 1.5707 : action === 'front' ? 0.23 : slot ? 0.843 : standard.elevation
+        action === 'top'
+          ? 1.5707
+          : action === 'front'
+            ? 0.23
+            : slot
+              ? 0.843
+              : p.logical
+                ? 0.636
+                : standard.elevation
       const { d, offset } = bounds(goal.az, goal.elevation, !!slot)
       goal.distance = d
       goal.center.set(slot?.x ?? 0, slot ? 0.3 : 0, slot?.z ?? 0).add(offset)

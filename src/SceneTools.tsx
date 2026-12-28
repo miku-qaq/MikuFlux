@@ -10,6 +10,9 @@ import {
   CircleHelp,
   Waypoints,
   GitFork,
+  Blocks,
+  CircuitBoard,
+  Network,
 } from 'lucide-react'
 import { scenarios, type Scenario } from './demo'
 import { Icon, Select } from './ui'
@@ -17,6 +20,10 @@ import Workload from './Workload'
 import type { Lang, CameraAction, Sample } from './types'
 import type { Hardware } from './twin/hardware'
 type Props = {
+  logical: boolean
+  setLogical: (value: boolean) => void
+  relations: boolean
+  setRelations: (value: boolean) => void
   routes?: Hardware
   fabric: boolean
   toggleFabric: () => void
@@ -45,6 +52,10 @@ type Props = {
   help: (v: boolean) => void
 }
 export default function SceneTools({
+  logical,
+  setLogical,
+  relations,
+  setRelations,
   routes,
   fabric,
   toggleFabric,
@@ -145,30 +156,60 @@ export default function SceneTools({
           </div>
         )}
       </div>
-      {!!routes?.roots.size && !focused && (
-        <button
-          className="mf-fabric-button"
-          type="button"
-          aria-pressed={fabric}
-          onClick={toggleFabric}
-          title={
-            z
-              ? '切换系统报告的 PCIe 路径，位置为示意'
-              : 'Toggle OS-reported PCIe paths with schematic placement'
-          }
-        >
-          <GitFork size={13} />
-          {z ? 'PCIe 结构' : 'PCIe paths'}
-          <small>
-            {fabric
-              ? z
-                ? '返回负载'
-                : 'Back to activity'
-              : (routes.nodes.size ? 'NUMA × ' + routes.nodes.size + ' · ' : '') +
-                (z ? '根总线 ' : 'Roots ') +
-                routes.roots.size}
-          </small>
-        </button>
+      {!cluster && !!sample?.gpus.length && !focused && (
+        <div className="mf-view-controls">
+          <div className="mf-views" role="group" aria-label={z ? '整机视图' : 'Server view'}>
+            <button
+              type="button"
+              className="mf-logical-button"
+              aria-pressed={logical}
+              onClick={() => setLogical(true)}
+            >
+              <Blocks size={13} />
+              {z ? '逻辑 3D' : '3D logic'}
+            </button>
+            <button
+              type="button"
+              className="mf-board-button"
+              aria-pressed={!logical && !fabric}
+              onClick={() => setLogical(false)}
+            >
+              <CircuitBoard size={13} />
+              {z ? '主板' : 'Board'}
+            </button>
+            {!!routes?.roots.size && (
+              <button
+                className="mf-fabric-button"
+                type="button"
+                aria-pressed={fabric}
+                onClick={toggleFabric}
+                title={z ? '在主板上查看系统报告的 PCIe 路径' : 'Inspect reported PCIe paths on the board'}
+              >
+                <GitFork size={13} />
+                {z ? 'PCIe 结构' : 'PCIe paths'}
+              </button>
+            )}
+          </div>
+          {logical && !!sample.links.length && (
+            <button
+              type="button"
+              className="mf-relations"
+              aria-pressed={relations}
+              onClick={() => {
+                if (!relations && selected == null) select(sample.links[0].from, false)
+                setRelations(!relations)
+              }}
+              title={
+                z
+                  ? '选择一张卡，查看它与其他设备的逻辑关系'
+                  : 'Select a device to inspect its peer connections'
+              }
+            >
+              <Network size={13} />
+              {z ? '卡间关系' : 'Peers'}
+            </button>
+          )}
+        </div>
       )}
       {demo && sample && <div className="phase">{sample.phase}</div>}
       {canView && (
@@ -178,7 +219,40 @@ export default function SceneTools({
         </div>
       )}
       <div className={'legend' + (fabric ? ' mf-fabric-legend' : '')}>
-        {fabric ? (
+        {logical ? (
+          <>
+            <span>
+              <i />
+              {z ? '计算' : 'Compute'}
+            </span>
+            <span>
+              <i />
+              {z ? '显存' : 'Memory'}
+            </span>
+            <span>
+              <i />
+              {relations
+                ? z
+                  ? '可达关系'
+                  : 'Peer path'
+                : routes?.roots.size
+                  ? 'PCIe'
+                  : z
+                    ? '主机归属'
+                    : 'Membership'}
+            </span>
+            {sample?.links.some((l) => /^NV[1-9]/.test(l.kind)) && (
+              <span className="mf-nv-key">
+                <i />
+                NVLink
+              </span>
+            )}
+            <span className="mf-process-key">
+              <i />
+              {z ? '进程' : 'Processes'}
+            </span>
+          </>
+        ) : fabric ? (
           <>
             <span>
               <i />
@@ -226,23 +300,34 @@ export default function SceneTools({
         <div className="spacer" />
         {!demo && sample && <small className="source-inline">{sample.source}</small>}
         <small>
-          {fabric
+          {logical
             ? z
-              ? '连接关系 · 不表示流量'
-              : 'Paths · no rates'
-            : routes?.measured
+              ? '逻辑拓扑'
+              : 'Logical topology'
+            : fabric
               ? z
-                ? '拓扑实测 · 卡位示意'
-                : 'Reported topology · schematic'
-              : z
-                ? '逻辑拓扑'
-                : 'Logical topology'}
+                ? '连接关系 · 不表示流量'
+                : 'Paths · no rates'
+              : routes?.measured
+                ? z
+                  ? '拓扑实测 · 卡位示意'
+                  : 'Reported topology · schematic'
+                : z
+                  ? '逻辑拓扑'
+                  : 'Logical topology'}
         </small>
         <small className="fps">{fps ? fps + ' FPS' : ''}</small>
       </div>
       {hint && (
         <div className="guide" onClick={() => help(false)}>
           <b>{z ? '图例与数据来源' : 'Legend & sources'}</b>
+          {logical && (
+            <p>
+              {z
+                ? '悬浮模块代表设备，紫色薄片代表可见进程，最多叠放三片。点进程标签或检查器中的任务进入任务孪生。主机归属、总线路径和卡间关系不代表正在通信。'
+                : 'Floating modules show devices. Violet plates represent visible processes, up to three plates. Select a task in its badge or inspector. Membership and paths do not indicate traffic.'}
+            </p>
+          )}
           {routes?.measured && (
             <p>
               {z

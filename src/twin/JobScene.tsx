@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Cpu,
   Grid3X3,
@@ -20,11 +20,12 @@ import JobHistory from './JobHistory'
 import { fmt, gib } from '../model'
 import { studio } from './palette'
 import { jobStage, type JobFrame, type JobView } from './jobStage'
-import { layerCount, maxSheets, processSM, recordedEvent, sheetRange } from './jobLayers'
+import { layerCount, layerTrail, maxSheets, processSM, recordedEvent, sheetRange } from './jobLayers'
 import './jobScene.css'
 
 interface Props extends JobFrame {
   lang: Lang
+  logIndex?: number
   reviewing?: boolean
   destination?: { title: string; jump: () => void }
   task: Job
@@ -42,6 +43,7 @@ export default function JobScene({ task, history, sample, seek, destination, ...
   const [failed, fail] = useState(false)
   const layers = layerCount(job.layers)
   const event = recordedEvent(job, entry)
+  const trail = useMemo(() => layerTrail(job, props.logIndex), [job, props.logIndex])
   const recorded = event != null && event.sheet >= 0
   const stageName =
     event?.stage &&
@@ -105,11 +107,12 @@ export default function JobScene({ task, history, sample, seek, destination, ...
     }
   }, [])
   useLayoutEffect(() => {
-    stage.current?.sync(props, mode, index)
+    stage.current?.sync({ ...props, trail }, mode, index)
   }, [
     gpu,
     job,
     entry,
+    trail,
     reviewing,
     theme,
     lang,
@@ -145,7 +148,69 @@ export default function JobScene({ task, history, sample, seek, destination, ...
                 <circle r="2.35" />
               </g>
             ))}
+            <g className="mf-js-map-lead" visibility="hidden">
+              <path fill="none" />
+              <circle r="2.5" />
+            </g>
           </svg>
+          {trail && layers && sheets > 1 && mode !== 'card' && (
+            <section
+              className="mf-js-map"
+              aria-label={z ? '当前训练步的层组记录' : 'Logged layer groups in this step'}
+              title={
+                z
+                  ? '仅标记本步已回放的日志。空白表示未见记录。点击层组可单独查看结构。'
+                  : 'Only records up to this cursor in this step. Blank means no evidence. Select a group to inspect it.'
+              }
+            >
+              <header>
+                {z ? '层组记录' : 'Layer log'}
+                <span>Step {trail.step}</span>
+              </header>
+              <div className="mf-js-map-key">
+                <span>{z ? '层号' : 'Layers'}</span>
+                <span>{z ? '前向' : 'Fwd'}</span>
+                <span>{z ? '反向' : 'Bwd'}</span>
+              </div>
+              {trail.groups.map(({ forward, backward }, i) => {
+                const active = event?.sheet === i
+                const label = sheetRange(layers, i)
+                const description = [
+                  (z ? '第 ' : 'L') + label + (z ? ' 层' : ''),
+                  forward.length > 0 && (z ? '前向 ' : 'Forward ') + forward.join(', '),
+                  backward.length > 0 && (z ? '反向 ' : 'Backward ') + backward.join(', '),
+                  !forward.length && !backward.length && (z ? '未见记录' : 'No records'),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    aria-current={active}
+                    aria-pressed={i === index}
+                    aria-label={description}
+                    title={description}
+                    tabIndex={i === (opened ? index : recorded ? event.sheet : 0) ? 0 : -1}
+                    onClick={() => inspect(i)}
+                    onKeyDown={(e) => {
+                      const item = e.currentTarget
+                      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+                      e.preventDefault()
+                      e.stopPropagation()
+                      const next =
+                        e.key === 'ArrowDown' ? item.nextElementSibling : item.previousElementSibling
+                      if (next instanceof HTMLButtonElement) next.focus()
+                    }}
+                  >
+                    <span>{label}</span>
+                    <i data-seen={forward.length > 0} data-current={active && event.stage === 'forward'} />
+                    <i data-seen={backward.length > 0} data-current={active && event.stage === 'backward'} />
+                  </button>
+                )
+              })}
+            </section>
+          )}
           <div className="mf-js-toolbar" role="group" aria-label={z ? '三维视角' : '3D view'}>
             {(
               [
@@ -270,6 +335,23 @@ export default function JobScene({ task, history, sample, seek, destination, ...
           {gpu.vendor === 'Ascend' ? (z ? '进程活动' : 'Activity') : z ? '进程 SM' : 'Process SM'}
           <strong data-off={sm == null}>{fmt(sm, '%')}</strong>
         </div>
+        {trail && layers && sheets > 1 && mode !== 'card' && (
+          <div
+            className="mf-js-summary"
+            title={z ? '本步已回放的日志中有记录的层组数' : 'Groups logged so far in this step'}
+          >
+            {(['forward', 'backward'] as const).map((phase) => {
+              const count = trail.groups.filter((g) => g[phase].length).length
+              const label = phase === 'forward' ? (z ? '前向' : 'Fwd') : z ? '反向' : 'Bwd'
+              return (
+                <span key={phase}>
+                  {label} {count}
+                  {z ? ' 组' : count === 1 ? ' group' : ' groups'}
+                </span>
+              )
+            })}
+          </div>
+        )}
         {entry?.route && (
           <div className="mf-js-dispatch">
             <header>

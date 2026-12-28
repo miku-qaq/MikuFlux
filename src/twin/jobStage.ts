@@ -4,12 +4,13 @@ import type { GPU, Observation, RenderSettings } from '../types'
 import { disposeGraph, environment } from './geometry'
 import { buildPackage, gpuPackage, packageVariant } from './package'
 import { type Surface, studio } from './palette'
-import { jobLayers, jobResolution, processSM, recordedEvent } from './jobLayers'
+import { jobLayers, jobResolution, processSM, recordedEvent, type LayerTrail } from './jobLayers'
 
 export interface JobFrame extends RenderSettings {
   gpu: GPU
   job: Observation
   entry?: NonNullable<Observation['events']>[number]
+  trail?: LayerTrail
   theme: Surface
 }
 export type JobView = 'iso' | 'front' | 'card'
@@ -138,6 +139,44 @@ export function jobStage(
     tag.dot.setAttribute('cy', String(py))
   }
 
+  // Connect only the current row to its height on the stack. A previous
+  // phase remains a static mark, with no claim about the time between rows.
+  const link = holder.parentElement!.querySelector<SVGGElement>('.mf-js-map-lead')!
+  function mapLeader() {
+    link.setAttribute('visibility', 'hidden')
+    if (!current.trail || mode === 'card' || spread || !event || event.sheet < 0) return
+    const row = holder.parentElement!.querySelector<HTMLElement>('.mf-js-map [aria-current="true"]')
+    if (!row?.offsetWidth) return
+    const box = row.getBoundingClientRect(),
+      area = holder.getBoundingClientRect()
+    const tx = box.left - area.left - 9,
+      ty = box.top - area.top + box.height * 0.5
+    const plate = stack.plates[event.sheet]
+    let x = 0,
+      y = 0
+    for (const i of [-1, 1])
+      for (const j of [-1, 1]) {
+        // Project the chamfer of the actual pulled-out sheet; the central
+        // stack sits further right and would leave the pin floating.
+        const point = new T.Vector3(i * (stack.width * 0.5 - 0.06), 0, j * (stack.depth * 0.5 - 0.06))
+          .add(plate.position)
+          .project(camera)
+        const px = (1 + point.x) * width * 0.5
+        if (px > x) {
+          x = px
+          y = (1 - point.y) * height * 0.5
+        }
+      }
+    if (tx - x < 25 || y < 8 || y > height - 8) return
+    link
+      .querySelector('path')!
+      .setAttribute('d', `M${x} ${y} H${x + (tx - x) * 0.23} L${tx - 16} ${ty} H${tx}`)
+    const dot = link.querySelector('circle')!
+    dot.setAttribute('cx', String(x))
+    dot.setAttribute('cy', String(y))
+    link.setAttribute('visibility', 'visible')
+  }
+
   // Fit both footprints to an orthographic projection. The stack rises
   // relative to the die; the focus of rotation stays on its central axis.
   function frame() {
@@ -152,6 +191,7 @@ export function jobStage(
       a,
       card,
       event,
+      current.trail,
     )
     stack.turn(a)
     const x = Math.abs(Math.sin(a)),
@@ -188,6 +228,7 @@ export function jobStage(
     camera.updateMatrixWorld()
     leader(tags[0], true)
     leader(tags[1], false)
+    mapLeader()
     dirty = false
   }
   function schedule() {

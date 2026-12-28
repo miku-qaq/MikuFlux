@@ -207,7 +207,7 @@ export default function Sidebar({
       <div className="foot">
         <i className={'dot ' + (active ? 'online' : 'offline')} />
         <span>{demo ? (z ? '模拟数据' : 'Simulation') : active + (z ? ' 台已连接' : ' online')}</span>
-        <small>v0.11.0</small>
+        <small>v0.12.0</small>
       </div>
     </aside>
   )

@@ -1,0 +1,104 @@
+.details .mf-logic-inspector h4 {
+  gap: 6px;
+  margin-bottom: 5px;
+}
+.mf-logic-inspector h4 > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mf-logic-inspector h4 button {
+  margin-left: auto;
+  flex: none;
+  padding: 3px;
+  gap: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.details .mf-logic-inspector h4 button svg {
+  width: 13px;
+  height: 13px;
+}
+.mf-logic-empty {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.mf-logic-lane .mf-logic-card {
+  padding: 6px 0;
+}
+.mf-logic-card > span {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  flex-wrap: wrap;
+  gap: 1px 6px;
+}
+.mf-logic-card b {
+  color: var(--strong);
+  font-weight: 530;
+  font-size: 12px;
+}
+.mf-logic-card strong {
+  color: var(--teal);
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 560;
+}
+.details .mf-logic-card .meter {
+  margin: 5px 0 0;
+  height: 3px;
+}
+.mf-logic-processes {
+  margin: 1px 0 6px 3px;
+  border-left: 1px solid var(--line);
+  padding-left: 6px;
+}
+.mf-logic-job {
+  display: block;
+  width: 100%;
+  padding: 5px 4px;
+  text-align: left;
+  color: var(--secondary);
+  font-size: 11px;
+}
+.mf-logic-lane button.mf-logic-job:hover {
+  background: var(--raised);
+}
+.mf-logic-pid,
+.mf-logic-step {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  align-items: center;
+}
+.mf-logic-pid b,
+.mf-logic-step b {
+  color: var(--strong);
+  font-weight: 550;
+}
+.mf-logic-pid strong {
+  color: var(--purple);
+  font-weight: 550;
+}
+.mf-logic-pid svg {
+  color: var(--teal);
+  margin-left: auto;
+}
+.mf-logic-step {
+  color: var(--teal);
+  margin-top: 2px;
+}
+.mf-logic-step > span:first-child {
+  color: var(--dim);
+}
+.mf-logic-step[data-stale='true'],
+.mf-logic-step[data-stale='true'] > span:first-child {
+  color: var(--gold);
+}
+.mf-logic-more {
+  font-size: 11px;
+  padding: 4px;
+  color: var(--active-text);
+}

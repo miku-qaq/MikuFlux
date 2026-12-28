@@ -556,6 +556,7 @@ export default function JobTwin({
                 gpu={job.gpu}
                 job={scope}
                 entry={log?.current}
+                logIndex={log?.i}
                 reviewing={log ? log.i !== log.last : false}
                 destination={
                   target && {

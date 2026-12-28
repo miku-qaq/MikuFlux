@@ -48,7 +48,14 @@ const fragmentShader = /* glsl */ `
 
 // Two independent lanes on one curved ribbon. The centerline has physical
 // depth for picking; its width and additive tails are expressed in world units.
-export function flow(a: Point, b: Point, type: keyof typeof profile, startY = 0.42, endY = 0.42) {
+export function flow(
+  a: Point,
+  b: Point,
+  type: keyof typeof profile,
+  startY = 0.42,
+  endY = 0.42,
+  track?: T.CubicBezierCurve3,
+) {
   const { width, scale, color } = profile[type]
   const across = new T.Vector3(a.z - b.z, 0, b.x - a.x).normalize()
   const distance = Math.hypot(a.x - b.x, a.z - b.z)
@@ -59,12 +66,14 @@ export function flow(a: Point, b: Point, type: keyof typeof profile, startY = 0.
   const start = new T.Vector3(a.x, startY, a.z),
     end = new T.Vector3(b.x, endY, b.z)
   const arch = type === 'nv' ? 0.3 : type === 'pcie' ? 0.22 : 0.11
-  const path = new T.CubicBezierCurve3(
-    start,
-    start.clone().lerp(end, 0.21).addScaledVector(T.Object3D.DEFAULT_UP, arch),
-    start.clone().lerp(end, 0.79).addScaledVector(T.Object3D.DEFAULT_UP, arch),
-    end,
-  )
+  const path =
+    track ??
+    new T.CubicBezierCurve3(
+      start,
+      start.clone().lerp(end, 0.21).addScaledVector(T.Object3D.DEFAULT_UP, arch),
+      start.clone().lerp(end, 0.79).addScaledVector(T.Object3D.DEFAULT_UP, arch),
+      end,
+    )
   for (let i = 0; i <= 20; i++) {
     const f = i / 20
     const p = path.getPointAt(f)

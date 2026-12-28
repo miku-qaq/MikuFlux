@@ -41,7 +41,8 @@ try {
   const depth = await page.evaluate(async () => (await import('/tests/twin-depth.mjs')).checkDepth())
   console.log('Five-card depth checks, reversed opaque surface order', depth)
   for (const { label, drawn, changed } of depth) {
-    assert.ok(drawn > 50_000, label + ': expected the rendered board')
+    // The logical view omits the solid PCB behind the five devices.
+    assert.ok(drawn > (label.startsWith('logic ') ? 40_000 : 50_000), label + ': missing device surfaces')
     assert.equal(changed, 0, label + ': depth depends on draw order')
   }
   const result = await page.evaluate(async () => {
@@ -272,6 +273,18 @@ try {
         telemetry.gpus.slice(i + 1).map(({ index: to }) => ({ from, to, kind: 'PHB' })),
       ),
     }
+    const pciTree = {
+      ...phb,
+      gpus: phb.gpus.map((g, i) => ({
+        ...g,
+        bus: '0000:0' + (i + 2) + ':00.0',
+        numa: 0,
+        numaSource: 'sysfs',
+        pciPath: ['0000:00:01.0', '0000:01:0' + (i + 1) + '.0'],
+      })),
+    }
+    await checkThemes('Logical GPU modules', { sample: pciTree, logical: true })
+    await checkThemes('GPU peers', { sample: pciTree, logical: true, relations: true })
     await checkThemes('PCIe topology', { sample: phb })
     const badges = () =>
       [...root.querySelectorAll('.mf-chip-tag')].map((t) => t.querySelector('b')?.textContent).join(',')
@@ -325,6 +338,23 @@ try {
     if (tracks[0]?.visible || rates?.lengthSq()) faults.push('Stale inter-device track')
     model.dispose()
 
+    const logic = buildModel(holder, () => ({ ...info, logical: true }))
+    const ribbons = []
+    logic.update(0, 0, 1)
+    logic.root.traverse((o) => {
+      if (o.material?.uniforms?.traffic && o.userData.link != null) ribbons.push(o)
+    })
+    if (ribbons.length !== 1 || ribbons[0].visible) faults.push('Logical path invented a transfer')
+    link.reverse = 12
+    logic.update(0, 0, 1)
+    const value = ribbons[0].material.uniforms.traffic.value
+    if (!ribbons[0].visible || value.x !== 0 || value.y <= 0) faults.push('Logical path direction lost')
+    link.reverse = null
+    logic.update(0, 0, 1)
+    if (ribbons[0].visible || value.lengthSq()) faults.push('Logical path retained stale throughput')
+    logic.dispose()
+    if (holder.childElementCount) faults.push('Logical badges not disposed')
+
     const { flow } = await import('/src/twin/flow.ts')
     const bus = flow({ x: 0, z: 0 }, { x: 1, z: 0 }, 'pcie')
     const { phase, traffic } = bus.mesh.material.uniforms
@@ -354,7 +384,11 @@ try {
       ),
     })
     for (let i = 0; i < 5; i++) {
+      await sync({ logical: true, sample: pciTree })
+      await sync({ logical: true, relations: true, sample: pciTree, selected: 2 })
+      await sync({ logical: true, sample: missing })
       await sync({ cluster: true, theme: 'light' })
+      if (root.querySelector('.mf-logic-hud')) faults.push('Detached logic labels survived cluster switch')
       await sync({ sample: demoSample(servers[0], 16, 'compute', 1712345025000) })
       await sync({ sample: missing, theme: 'light' })
       if (!root.textContent.includes('GPU 2—')) faults.push('Missing sample displayed as a number')
@@ -380,11 +414,12 @@ try {
       [...root.querySelectorAll('.mf-chip-tag')].filter((t) => t.style.visibility === 'visible').length !== 1
     )
       faults.push('Unexpected number of focused labels')
-    for (const n of [4, 8, 'cluster']) {
+    for (const n of [4, 8, 'logical', 'cluster']) {
       frames.length = 0
       await sync({
         sample: demoSample(servers[0], +n || 4, 'moe', 1712345025000),
         cluster: n === 'cluster',
+        logical: n === 'logical',
         theme: 'light',
         settings: { ...props.settings, animate: true },
       })

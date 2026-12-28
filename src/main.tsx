@@ -88,6 +88,8 @@ function App() {
   const trace = page === 'trace'
   const [openedTrace, setOpenedTrace] = useState(false)
   const [streamPage, setStreamPage] = useState(false)
+  const [logicMode, setLogicMode] = useState(true)
+  const [relations, setRelations] = useState(false)
   const [fabricHost, setFabricHost] = useState<string>()
   const [hint, help] = useState(false)
   const [warning, warn] = useState('')
@@ -162,6 +164,7 @@ function App() {
     [cluster, demo, inJob, sample],
   )
   const fabric = !!routes?.roots.size && !focused && fabricHost === sample?.host
+  const logical = logicMode && !cluster && !inJob && !!sample?.gpus.length && !fabric
   const currentLink = link && sample?.links.find((l) => l.from === link.from && l.to === link.to)
   const active = hosts.filter(online)
   const devices = active.flatMap((h) => h.sample!.gpus)
@@ -245,12 +248,14 @@ function App() {
       setFabricHost(undefined)
       setFocused(false)
       setOrbit(false)
+      setRelations(false)
     }
   }
   function select(id: number | null, focus = false) {
     setJobMode('board')
     autoSelect.current = null
     setSelected(id)
+    if (id == null) setRelations(false)
     setLink(undefined)
     setFocused(focus && id != null)
     if (id != null && !narrow) setRight(true)
@@ -788,6 +793,10 @@ function App() {
                             />
                           ) : canView ? (
                             <Twin
+                              logical={logical}
+                              logicalCluster={logicMode}
+                              relations={logical && relations && !focused}
+                              onJob={demo ? undefined : showJob}
                               fabric={fabric}
                               theme={theme}
                               {...{
@@ -805,7 +814,7 @@ function App() {
                                 onFps: setFps,
                               }}
                               onLink={(l) => {
-                                setSelected(null)
+                                if (!logical) setSelected(null)
                                 setLink(l)
                                 setRight(true)
                                 setFocused(false)
@@ -818,9 +827,21 @@ function App() {
                           {!inJob && (
                             <SceneTools
                               routes={routes}
+                              logical={logical}
+                              setLogical={(v) => {
+                                help(false)
+                                angle('reset')
+                                setLogicMode(v)
+                                setLink(undefined)
+                                setJobMode('board')
+                              }}
+                              relations={relations}
+                              setRelations={setRelations}
                               fabric={fabric}
                               toggleFabric={() => {
                                 help(false)
+                                setLogicMode(false)
+                                setRelations(false)
                                 setFabricHost(fabric ? undefined : sample?.host)
                                 if (!fabric && !narrow) setRight(true)
                               }}
@@ -920,6 +941,8 @@ function App() {
             </div>
             {isTwin && right && !inJob && (
               <Inspector
+                logical={logical}
+                onJob={demo ? undefined : showJob}
                 onSeek={seek}
                 {...{
                   s: sample,

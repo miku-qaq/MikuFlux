@@ -1,5 +1,6 @@
 import * as T from 'three'
 import type { GPU, Observation, Quality, RenderSettings } from '../types'
+import { logEntries } from '../views/jobLog.ts'
 import { Parts, plane } from './geometry.ts'
 
 export const maxSheets = 16
@@ -47,6 +48,36 @@ export function recordedEvent(job: Observation, entry?: NonNullable<Observation[
   return { ordinal, stage: phase, sheet }
 }
 
+export type LayerTrail = {
+  step: number
+  groups: { forward: number[]; backward: number[] }[]
+}
+
+// One batch, one worker, one step, and only the prefix already inspected.
+// Store exact one-based ordinals so a group never implies all its layers ran.
+export function layerTrail(job: Observation, cursor?: number): LayerTrail | undefined {
+  const count = layerCount(job.layers)
+  if (!count || count > 65536 || cursor == null || !Number.isSafeInteger(cursor) || cursor < 0) return
+  const entries = logEntries(job)
+  if (!entries || cursor >= entries.length) return
+  const { step } = entries[cursor]
+  const groups: LayerTrail['groups'] = Array.from({ length: Math.min(count, maxSheets) }, () => ({
+    forward: [],
+    backward: [],
+  }))
+  let seen = false
+  for (let i = 0; i <= cursor; i++) {
+    const entry = entries[i]
+    if (entry.step !== step) continue
+    const mark = recordedEvent(job, entry)
+    if (!mark?.ordinal || mark.sheet < 0 || mark.stage === 'optimizer') continue
+    const list = groups[mark.sheet][mark.stage]
+    if (!list.includes(mark.ordinal)) list.push(mark.ordinal)
+    seen = true
+  }
+  if (seen) return { step, groups }
+}
+
 // Match the board's density caps, with an extra fill-rate ceiling for the
 // transparent stack (up to 16 overlapping surfaces on a Retina display).
 export function jobResolution(width: number, height: number, dpr: number, quality: Quality) {
@@ -70,7 +101,7 @@ const vertex = /* glsl */ `
 // are independent, static markings. No traversal is inferred from SM.
 const glass = /* glsl */ `
   varying vec3 point,n;
-  uniform float light, lid, rate, phase, chosen, recorded;
+  uniform float light, lid, rate, phase, chosen, recorded, tracing, seen;
   uniform vec3 recordTint;
   uniform vec2 size;
   float box(vec2 p,vec2 r){
@@ -95,6 +126,15 @@ const glass = /* glsl */ `
     vec3 ink=mix(vec3(.457,.635,1.),vec3(.268,.384,.789),light);
     vec3 body=mix(vec3(.186,.273,.554),vec3(.53,.665,.967),light);
     vec3 edgeColor=mix(vec3(.57,.78,1.),vec3(.209,.352,.753),light);
+    if(tracing>.5 && chosen<.5 && recorded<.5){
+      // A dual record is split by phase, never interpolated across groups.
+      float back=seen>2.5 ? step(0.,point.x) : step(1.5,seen);
+      vec3 accent=mix(vec3(.12,.95,.74),vec3(.36,.66,1.),back)*(1.-.45*light);
+      vec3 muted=mix(vec3(.29,.405,.58),vec3(.42,.52,.63),light);
+      edgeColor=seen>.5 ? accent : muted;
+      ink=mix(ink,edgeColor,.82);
+      body=mix(body,edgeColor,seen>.5 ? .63 : .28);
+    }
     if(chosen>.5){
       ink=mix(vec3(1.,.698,.267),vec3(.851,.39,.047),light);
       edgeColor=mix(vec3(1.,.874,.515),vec3(.739,.34,.045),light);
@@ -158,6 +198,11 @@ const glass = /* glsl */ `
     }
     float stroke=max(lip,.85*rule);
     vec3 shine=mix(edgeColor,vec3(.91,.957,1.),glint*.77+reg*.21);
+    if(seen>.5) {
+      stroke=max(stroke,1.-smoothstep(.019-aa,.019+aa,d));
+      shine=mix(shine,edgeColor,.69);
+      alpha+=.085;
+    }
     if(recorded>.5) {
       float rimBand=1.-smoothstep(.032-aa,.032+aa,d);
       stroke=max(stroke,rimBand);
@@ -209,16 +254,18 @@ export function jobLayers() {
     phase: { value: 0 },
     rate: { value: -1 },
     light: { value: 0 },
+    tracing: { value: 0 },
     recordTint: { value: new T.Vector3() },
     size: { value: new T.Vector2(width, depth) },
   }
-  const shader = (fragmentShader: string, lid = false, chosen = false, recorded = false) =>
+  const shader = (fragmentShader: string, lid = false, chosen = false, recorded = false, seen = 0) =>
     new T.ShaderMaterial({
       uniforms: {
         ...uniforms,
         lid: { value: Number(lid) },
         chosen: { value: Number(chosen) },
         recorded: { value: Number(recorded) },
+        seen: { value: seen },
       },
       transparent: true,
       depthWrite: false,
@@ -236,6 +283,10 @@ export function jobLayers() {
     body: shader(glass, false, false, recorded),
     top: shader(glass, true, false, recorded),
     accent: shader(glass, false, true, recorded),
+  }))
+  const history = [1, 2, 3].map((mask) => ({
+    body: shader(glass, false, false, false, mask),
+    top: shader(glass, true, false, false, mask),
   }))
   const plates = Array.from({ length: maxSheets }, (_, i) => {
     const plate = new T.Mesh(geometry, i === 0 ? variants[0].top : variants[0].body)
@@ -266,20 +317,26 @@ export function jobLayers() {
     angle = 0,
     card = false,
     event?: ReturnType<typeof recordedEvent>,
+    trail?: LayerTrail,
   ) {
     const n = Math.min(maxSheets, layerCount(layers) ?? 1)
     count = n
     low = 1.91 + rise - 0.25 * Math.min(1, (n - 1) / 6)
     const spacing = Math.min(0.235 + spread * 0.21, (1.21 + spread * 0.97) / Math.max(1, n - 1))
     high = low + (n - 1) * spacing
+    uniforms.tracing.value = Number(!!trail)
     plates.forEach((p, i) => {
       p.visible = !card && i < n
       const reported = event?.sheet === i
-      const { body, top, accent } = variants[Number(reported)]
-      p.material = i === selected ? accent : i === 0 && selected < 0 ? top : body
+      const entry = trail?.groups[i]
+      const mask = Number(!!entry?.forward.length) + 2 * Number(!!entry?.backward.length)
+      const normal = variants[Number(reported)]
+      const face = !reported && mask ? history[mask - 1] : normal
+      p.material = i === selected ? normal.accent : i === 0 && selected < 0 ? face.top : face.body
       // A small fixed tab makes even a deeply buried recorded rim legible.
       // Only the user's selection can be fully extracted.
-      const pull = i === selected ? 1.38 * spread : reported && n > 1 ? 0.28 : 0
+      const tab = reported ? 0.28 : mask && selected < 0 ? 0.085 : 0
+      const pull = i === selected ? 1.38 * spread : n > 1 ? tab : 0
       p.position.x = -pull * Math.cos(angle)
       p.position.z = pull * Math.sin(angle)
       p.position.y = high - i * spacing
@@ -320,7 +377,7 @@ export function jobLayers() {
     plates,
     // A detached variant is invisible to disposeGraph.
     release() {
-      for (const variant of variants)
+      for (const variant of [...variants, ...history])
         for (const material of Object.values(variant))
           if (!plates.some((p) => p.material === material)) material.dispose()
     },

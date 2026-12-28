@@ -58,12 +58,13 @@
 
 ## 界面和渲染
 
+- [logicalPlan.ts](../src/twin/logicalPlan.ts) 合并同一帧中的设备、进程和任务，分别构造 PCI 树与卡间关系。发现重复设备索引或 PID 映射时，跳过有歧义的关联。[logicalLayout.ts](../src/twin/logicalLayout.ts) 分配槽位、排列和压缩桥节点。[logicalModel.ts](../src/twin/logicalModel.ts) 维护设备、总线与可单独替换的关系图层。[logicHud.ts](../src/twin/logicHud.ts) 投影标签并避开控件，[LogicInspector.tsx](../src/twin/LogicInspector.tsx) 列出所选设备的进程和可供跳转的任务。
 - [hardware.ts](../src/twin/hardware.ts) 校验 PCI 地址和上游链，拒绝重复设备、回环或相互冲突的总线边。集群和整机使用同一设备顺序，保留原始采样数组与设备索引。[fabric.ts](../src/twin/fabric.ts) 以根总线及桥的完整地址合并公共路径，[HardwareTree.tsx](../src/twin/HardwareTree.tsx) 列出上游节点和亲和性来源。
 - [camera.ts](../src/twin/camera.ts) 根据当前视角把三维场景的外边界投影到相机深度轴，动态调整近、远裁剪面。计算范围包含最外侧接触阴影和机架顶部。近距离放大时还会考虑镜头到模型顶部的高度。[transit.ts](../src/twin/transit.ts) 在转换坐标后为退出画面的场景单独计算裁剪面，避免把整机的深度范围套用到集群。改变板面间距或相机参数时，运行 `node src/twin/validate.mjs` 检查遮挡和切换。
 - [main.tsx](../src/main.tsx) 负责界面路由、当前主机、选择、回放和窗口状态。[Sidebar.tsx](../src/Sidebar.tsx)、[SceneTools.tsx](../src/SceneTools.tsx)、[Panels.tsx](../src/Panels.tsx) 分担导航、相机控件、总览、告警和设置。
 - [model.ts](../src/model.ts) 维护按时间排序的样本、定位与单位换算。历史时刻取不晚于指针且在有效期内的最后一帧，超过 1.5 个采样间隔按缺失处理。暂停时左栏和菜单栏仍体现实时主机状态。主场景、检查器和主图使用同一个回放样本。`torchDevice` 用实测进程表里的 PyTorch 线程标记和设备映射决定初始选卡及负载摘要的聚焦入口。只有映射到唯一在场设备时才推荐该卡。
 - [jobs.ts](../src/views/jobs.ts) 用主机、PID、启动时刻和设备标识确定一条任务记录，排除重复映射，不将多个进程推断为同一分布式作业。单机自动视图优先选择有训练进度、模型配置或线程标记的进程，选定后按任务键跟随。该进程在回放时刻缺失时，[JobTwin.tsx](../src/views/JobTwin.tsx) 提示切换或回到之前的时间。最近 60 秒的趋势按采样时间定位，重复的进程活动时间和相同步号的损失不重复绘点。
-- [JobScene.tsx](../src/twin/JobScene.tsx) 分开展示下方整卡负载和上方进程活动。[jobLayers.ts](../src/twin/jobLayers.ts) 根据显式层数最多绘制 16 张示意薄片，层数未知时显示进程阵列和 [60 秒进程历史](../src/twin/JobHistory.tsx)。上方阵列由该进程的 NVIDIA SM 活动驱动，零值或缺测时静止。只有日志明示层号才标记该条记录所在的层组。无法据此确定采样瞬间的活跃层。
+- [JobScene.tsx](../src/twin/JobScene.tsx) 分开展示下方整卡负载和上方进程活动。[jobLayers.ts](../src/twin/jobLayers.ts) 根据显式层数最多绘制 16 张示意薄片，层数未知时显示进程阵列和 [60 秒进程历史](../src/twin/JobHistory.tsx)。上方阵列由该进程的 NVIDIA SM 活动驱动，零值或缺测时静止。只有日志明示层号才标记该条记录所在的层组。`layerTrail` 在已核对的本批日志中按当前步收集游标及之前的明确层号，分别记录前向和反向，供三维薄片与层组表共用。无法据此确定采样瞬间的活跃层。
 - [Timeline.tsx](../src/Timeline.tsx) 和 [waveform.ts](../src/waveform.ts) 处理指针、播放速度、导出和折线。不同设备或不同计数器不跨边界连线。[Inspector.tsx](../src/Inspector.tsx) 根据集群、主机、设备、链路呈现数据。[pulse.ts](../src/views/pulse.ts) 以该帧为终点读取 60 秒同卡采样，[LoadPulse.tsx](../src/views/LoadPulse.tsx) 通过 `onSeek` 把采样或峰值的原始毫秒时间戳送回主时间线。
 - [twin/](../src/twin/) 内的 engine 管理 WebGL 生命周期，model 组织设备、链路与拾取。[peers.ts](../src/twin/peers.ts) 读取实测样本中选中卡的有效设备对，[PeerTopology.tsx](../src/twin/PeerTopology.tsx) 按 PHB 等逻辑关系分组。只有 NVLink 端点及其方向速率已知时才能绘制对应方向的跨卡活动。修改着色器时检查低亮、缺测、满载、聚焦和后台恢复，运行资源回归测试。
 - [views/](../src/views/) 包含按需加载的监控、进程和离线追踪。离线事件不进入 SSH 状态和采样数据库。添加 Trace 格式时将原始事件转换为已有 Span 结构，保留时间基准、设备、rank、stream 和原始名称，详见[分析说明](analysis.md)。

@@ -21,7 +21,7 @@ export function HardwareTree({ sample, zh, device, choose }: Props) {
         {zh ? 'PCIe 层级' : 'PCIe hierarchy'}
         {device == null && (
           <small>
-            {plan.roots.size || '—'} {zh ? '根总线' : 'roots'}
+            {plan.roots.size || '—'} {zh ? '根总线' : plan.roots.size === 1 ? 'root' : 'roots'}
           </small>
         )}
       </h4>

@@ -144,6 +144,10 @@ export interface PhaseMark {
   progress: number
 }
 export interface TwinProps {
+  logical?: boolean
+  logicalCluster?: boolean
+  relations?: boolean
+  onJob?: (job: import('./views/jobs').Job) => void
   fabric?: boolean
   phaseMark?: PhaseMark
   theme: 'light' | 'dark'

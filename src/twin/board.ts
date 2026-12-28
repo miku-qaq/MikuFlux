@@ -161,7 +161,7 @@ function solderMask(grid: Layout, ports: ReturnType<typeof boardPorts>) {
   })
 }
 
-function shadow(width: number, depth: number) {
+export function shadow(width: number, depth: number) {
   const map = canvasTexture(256, 256, (ctx) => {
     for (let i = 0; i < 24; i++) {
       const inset = 4 + i * 1.46

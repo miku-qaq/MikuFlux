@@ -142,16 +142,18 @@ export function engine(
     const blend = jump || !moving ? 1 : 1 - Math.exp(-8 * dt)
     graph.update(time, moving ? dt : 0, blend, hover, p.settings.quality !== 'low' || view.distance < 14)
     if (cameraMoved || refreshLabels) {
-      projectLabels(
-        graph.labels,
-        view.camera(),
-        width,
-        height,
-        p.focused,
-        p.cluster,
-        graph.hasPeers,
-        !!p.sample?.gpus.some((g) => g.pciPath),
-      )
+      if ('project' in graph) graph.project(view.camera(), width, height)
+      else
+        projectLabels(
+          graph.labels,
+          view.camera(),
+          width,
+          height,
+          p.focused,
+          p.cluster,
+          graph.hasPeers,
+          !!p.sample?.gpus.some((g) => g.pciPath),
+        )
       const visibility = T.MathUtils.smoothstep(view.progress, 0.66, 0.94)
       for (const label of graph.labels) label.fade(visibility)
     }
@@ -294,6 +296,8 @@ export function engine(
       (!p.sample?.demo && old.sample !== p.sample) ||
       old.phaseMark?.phase !== p.phaseMark?.phase ||
       old.fabric !== p.fabric ||
+      old.relations !== p.relations ||
+      (!!p.logical && old.sample !== p.sample) ||
       old.selected !== p.selected ||
       old.focused !== p.focused ||
       changed ||

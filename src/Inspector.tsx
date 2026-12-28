@@ -1,3 +1,5 @@
+import { LogicInspector } from './twin/LogicInspector'
+import type { Job } from './views/jobs'
 import { HardwareTree } from './twin/HardwareTree'
 import { useId, type ReactNode } from 'react'
 import {
@@ -161,6 +163,8 @@ function NodeStats({ s, z }: { s: Sample; z: boolean }) {
   )
 }
 interface Props {
+  logical?: boolean
+  onJob?: (job: Job) => void
   s?: Sample
   hosts: Host[]
   selected: number | null
@@ -177,6 +181,8 @@ interface Props {
   onSeek: (time: number) => void
 }
 export default function Inspector({
+  logical,
+  onJob,
   s,
   hosts,
   selected,
@@ -194,7 +200,7 @@ export default function Inspector({
 }: Props) {
   const z = lang === 'zh'
   const g = s?.gpus.find((g) => g.index === selected)
-  const running = s?.processes?.filter((p) => p.gpu === selected)
+  const running = !logical ? s?.processes?.filter((p) => p.gpu === selected) : undefined
   const capacity = percent(g?.memUsed, g?.memTotal)
   const blue = (capacity ?? 0) > 94 ? 'var(--gold)' : 'var(--blue)'
   const title = cluster
@@ -282,6 +288,9 @@ export default function Inspector({
                     )}
                   </div>
                 </section>
+                {logical && (
+                  <LogicInspector sample={s} device={g.index} zh={z} {...{ select, processes, onJob }} />
+                )}
                 <HardwareTree sample={s} zh={z} choose={select} device={g.index} />
                 <section className="plots">
                   <div className="metric">
@@ -369,57 +378,63 @@ export default function Inspector({
                   <Flow title="PCIe" rx={g.rx} tx={g.tx} />
                   {g.vendor === 'NVIDIA' && <Flow title="NVLink" rx={g.nvRx} tx={g.nvTx} />}
                 </section>
-                <section>
-                  <button className="heading" onClick={processes}>
-                    {z ? '进程' : 'Processes'}
-                    <span>{running?.length ?? '—'}</span>
-                    <ChevronRight />
-                  </button>
-                  {running?.slice(0, 5).map((p) => (
-                    <Row
-                      key={p.pid}
-                      name={
-                        <>
-                          <span
-                            title={
-                              p.framework
-                                ? z
-                                  ? '来自可见线程名，无法据此确定训练阶段'
-                                  : 'Thread marker only. Training phase unknown.'
-                                : p.name
-                            }
-                          >
-                            {p.framework === 'pytorch-autograd'
-                              ? 'PyTorch · Autograd'
-                              : p.framework
-                                ? 'PyTorch'
-                                : p.name}
-                          </span>{' '}
-                          <small>{p.pid}</small>
-                        </>
-                      }
-                    >
-                      {gib(p.memory)} GiB
-                    </Row>
-                  ))}
-                </section>
+                {!logical && (
+                  <section>
+                    <button className="heading" onClick={processes}>
+                      {z ? '进程' : 'Processes'}
+                      <span>{running?.length ?? '—'}</span>
+                      <ChevronRight />
+                    </button>
+                    {running?.slice(0, 5).map((p) => (
+                      <Row
+                        key={p.pid}
+                        name={
+                          <>
+                            <span
+                              title={
+                                p.framework
+                                  ? z
+                                    ? '来自可见线程名，无法据此确定训练阶段'
+                                    : 'Thread marker only. Training phase unknown.'
+                                  : p.name
+                              }
+                            >
+                              {p.framework === 'pytorch-autograd'
+                                ? 'PyTorch · Autograd'
+                                : p.framework
+                                  ? 'PyTorch'
+                                  : p.name}
+                            </span>{' '}
+                            <small>{p.pid}</small>
+                          </>
+                        }
+                      >
+                        {gib(p.memory)} GiB
+                      </Row>
+                    ))}
+                  </section>
+                )}
               </>
             ) : (
               <>
-                <section>
-                  <h4>
-                    <Box />
-                    {s.host}
-                  </h4>
-                  {s.gpus.map((g) => (
-                    <button className="node-row" key={g.index} onClick={() => select(g.index)}>
-                      <Row name={'GPU ' + g.index}>
-                        {fmt(g.util, '%')} · {gib(g.memUsed)} GiB
-                      </Row>
-                      <Meter value={g.util} />
-                    </button>
-                  ))}
-                </section>
+                {logical ? (
+                  <LogicInspector sample={s} zh={z} {...{ select, processes, onJob }} />
+                ) : (
+                  <section>
+                    <h4>
+                      <Box />
+                      {s.host}
+                    </h4>
+                    {s.gpus.map((g) => (
+                      <button className="node-row" key={g.index} onClick={() => select(g.index)}>
+                        <Row name={'GPU ' + g.index}>
+                          {fmt(g.util, '%')} · {gib(g.memUsed)} GiB
+                        </Row>
+                        <Meter value={g.util} />
+                      </button>
+                    ))}
+                  </section>
+                )}
                 <HardwareTree sample={s} zh={z} choose={select} />
                 <NodeStats s={s} z={z} />
               </>

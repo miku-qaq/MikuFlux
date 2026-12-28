@@ -52,6 +52,7 @@ export function transit(
   }
   outgoing.add(previous.root)
   previous.labels.forEach((l) => l.dispose())
+  if ('detach' in previous) previous.detach()
   const source = camera.clone()
   const size = renderer.getDrawingBufferSize(new T.Vector2())
   const texture = new T.FramebufferTexture(size.x, size.y)

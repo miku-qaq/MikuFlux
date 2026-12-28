@@ -1,4 +1,6 @@
 import * as T from 'three'
+import { logicalGrid } from './logicalLayout'
+import { buildLogical } from './logicalModel'
 import { activity, advancePhase } from './activity'
 import { board, rack } from './board'
 import { bridge, flow } from './flow'
@@ -11,22 +13,27 @@ import { buildFabric } from './fabric'
 import { studio } from './palette'
 import { isNVLink, peerRelations } from './peers'
 
-type Pick = { type: 'gpu' | 'link' | 'host'; key: number }
+export type Pick = { type: 'gpu' | 'link' | 'host'; key: number }
 export function topology(p: TwinProps) {
   return p.cluster
-    ? JSON.stringify(['cluster', p.hosts.map((h) => [h.name, h.sample?.gpus.length])])
+    ? JSON.stringify(['cluster', !!p.logicalCluster, p.hosts.map((h) => [h.name, h.sample?.gpus.length])])
     : JSON.stringify([
         p.sample?.host,
+        !!p.logical,
+        p.logical && p.sample?.gpus.map((g) => g.uuid),
         p.sample?.gpus.map((g) => [g.index, packageVariant(g), g.bus, g.numa, g.numaSource, g.pciPath]),
         hardware(p.sample).order,
         // Only renderable tracks require geometry. Their array indices are
         // retained for picking. PCIe class changes leave the camera alone.
-        p.sample?.links.flatMap((l, i) => (isNVLink(l.kind) ? [[i, l.kind, l.from, l.to]] : [])),
+        p.logical
+          ? undefined
+          : p.sample?.links.flatMap((l, i) => (isNVLink(l.kind) ? [[i, l.kind, l.from, l.to]] : [])),
       ])
 }
 
 export function buildModel(parent: HTMLElement, props: () => TwinProps) {
   const { cluster, hosts, sample } = props()
+  if (!cluster && sample?.gpus.length && props().logical) return buildLogical(parent, props, sample)
   const root = new T.Group(),
     targets: T.Mesh[] = [],
     labels: Label[] = []
@@ -91,16 +98,18 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
       label.anchor.set(slot.x, 1.1, slot.z)
       labels.push(label)
       const count = sample?.gpus.length ?? 0
-      const { cols, rows } = layout(count)
+      const logical = props().logicalCluster ? logicalGrid(count) : undefined
+      const { cols, rows } = logical ?? layout(count)
       let mapped: Sample | undefined
       let order: number[] = []
       const chips = Array.from({ length: count }, (_, j) => {
         const w = 3.25 / cols,
           h = 1.856 / rows
-        const row = Math.floor(j / cols)
+        const pos = logical?.positions[j] ?? j
+        const row = Math.floor(pos / cols)
         const span = Math.min(cols, count - row * cols)
         const mesh = plane(Math.min(w * 0.875, 1.34), Math.min(0.78, h * 0.84), 0.986, activity('die', j))
-        mesh.position.set(((j % cols) - (span - 1) * 0.5) * w, 0.986, (row - (rows - 1) * 0.5) * h)
+        mesh.position.set(((pos % cols) - (span - 1) * 0.5) * w, 0.986, (row - (rows - 1) * 0.5) * h)
         unit.root.add(mesh)
         return mesh
       })
