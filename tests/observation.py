@@ -5,12 +5,15 @@ from pathlib import Path
 import runpy
 import sys
 import unittest
+from unittest.mock import patch
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "native" / "observation.py"
 PARSER = runpy.run_path(str(SOURCE))
 parse_args = PARSER["observation_args"]
 parse_log = PARSER["observation_log"]
+parse_line = PARSER["observation_line"]
+parse_series = PARSER["observation_series"]
 
 
 def command(*tokens):
@@ -471,9 +474,87 @@ class LogTests(unittest.TestCase):
 
     def test_bundle_only_exposes_public_parsers(self):
         names = {name for name in PARSER if not name.startswith("_")}
-        self.assertEqual(names, {"observation_args", "observation_log"})
+        self.assertEqual(names, {"observation_args", "observation_line", "observation_log", "observation_series"})
         if sys.version_info >= (3, 8):
             ast.parse(SOURCE.read_text(encoding="utf-8"), feature_version=(3, 6))
+
+
+class SeriesTests(unittest.TestCase):
+    def test_single_line_uses_the_same_checks_as_latest_record(self):
+        for text in (b"iter=0\n", b"step=20/100 loss=0 lr=1e-6\r\n",
+                     b"[rank0] step 4 | loss=0.7 | phase=backward | layer_idx=2\n",
+                     b'{"step":3,"event":"moe_dispatch","rank":0,"expert_id":4,"peer_rank":1,"tokens":2}\n',
+                     b"Training steps:  7%|# | 7/100 [00:03<00:40, 2.30it/s] {'loss': 0.2}\n",
+                     b"step 6 loss=1\rstep 7 loss=.3\n", b"step 3 | eval_loss=1\n",
+                     b'{"step":8, "loss":false}\n', b"step 3 | step 9 | loss=0.3\n", b"step 8 loss=1"):
+            self.assertEqual(parse_line(text,0,2),parse_log(text,0,2))
+        for text in (None, 1, b"step=7", b"step=1\nstep=2\n", b"\nstep=3\n", b"x"*4097+b"\n"):
+            self.assertEqual(parse_line(text), {})
+
+    def test_order_sparse_steps_duplicates_and_no_cross_line_join(self):
+        data = (b"step 0/100 | loss=0.7 | lr=1e-4\nstep 0 | lr=0.0\n"
+                b"step 2/100 | loss=0.6\nstep 2\nloss=0.5\n"
+                b"{'train/step': 7, 'train/loss': 0, 'train/lr': 3e-5, 'epoch': 0.1}\n"
+                b"step 8 | eval_loss=33\nstep 9/100 lr=1e-6\r\nstep 10 | loss=.1")
+        self.assertEqual(parse_series(data),[dict(step=0,lr=0.0),dict(step=2),
+                                            dict(step=7,loss=0.0,lr=3e-5),dict(step=9,lr=1e-6)])
+        self.assertEqual(parse_series(b"step 2 loss=1\rstep 4 loss=0.3\n"),[dict(step=4,loss=0.3)])
+
+    def test_newest_run_only_on_rollback_and_totals(self):
+        for start in (b"step 9/20\n", b"step 1/10\n", b"step 3/10\n", b"step 0/2\n"):
+            data = start+b"step 3/20 | loss=0\nstep 4\n"
+            self.assertEqual(parse_series(data),[dict(step=3,loss=0),dict(step=4)])
+        self.assertEqual(parse_series(b"step 1/3\nstep 2\nstep 4\n"),[dict(step=2),dict(step=4)])
+        # The same raw bytes reappear after a restart and can hit the call-local cache.
+        self.assertEqual(parse_series(b"step 1\nstep 2\nstep 1\nstep 2\n"),[dict(step=1),dict(step=2)])
+
+    def test_restart_markers_and_model_dumps_cut_the_series(self):
+        for marker in (b"Restarting training", b"Resuming training from checkpoint /private/path",
+                       b"[INFO] ***** Running training *****", b"INFO:transformers.trainer:***** Running training *****",
+                       b'{"epoch":3,"event":"train_resume","step":6}', b'{"event":"training_start"}',
+                       b"----- arguments -----\n----- end of arguments -----",
+                       b'Model config Qwen2Config {\n"model_type":"qwen2","num_layers":24\n}'):
+            data = b"step 1/20\nstep 2/20\n"+marker+b"\nstep 7/20 loss=0.3\n"
+            self.assertEqual(parse_series(data),[dict(step=7, loss=0.3)])
+        self.assertEqual(parse_series(b"step=7\nsaving checkpoint\nstep=8\n"),[dict(step=7),dict(step=8)])
+
+    def test_only_process_specific_rows_affect_distributed_history(self):
+        data = (b"[Rank 1] step=0/20 loss=1.1\n[Rank 0] step=100/200 loss=9\n"
+                b"step=14/16 loss=8\n[local_rank=1] step=4 loss=7\n"
+                b'{"global_rank":1,"local_rank":0,"world_size":2,"step":5,"loss":0.3,"lr":0}\n'
+                b'{"rank":0,"world_size":2,"step":103,"lr":0.01}\n')
+        self.assertEqual(parse_series(data,1,2),[dict(step=0,loss=1.1),dict(step=5,loss=0.3,lr=0)])
+        self.assertEqual(parse_series(data,0,2),[dict(step=100,loss=9),dict(step=103,lr=0.01)])
+        self.assertEqual(parse_series(data),[dict(step=14,loss=8)])
+        for rank, world in ((2,2),(None,2),(False,2),(1,0),(1,65537)):
+            self.assertEqual(parse_series(data,rank,world),[])
+        for row in (b"[rank 1] step 4", b"[local rank 0] step 4", b'{"rank":true,"step":4}',
+                    b'[rank0] {"step":4,"global_rank":1}', b'{"step":4,"world_size":8}'):
+            self.assertEqual(parse_series(row+b"\n"),[])
+
+    def test_series_field_allowlist_never_includes_timestamps_or_other_evidence(self):
+        data = (b'{"step":4,"global_rank":0,"phase":"forward","layer_idx":1,"loss":1.2,"logAt":123,'
+                b'"tag":"SyntheticPrivateMarker","total_steps":20}\n'
+                b'{"step":5,"rank":0,"event":"moe_dispatch","expert_id":4,"peer_rank":1,"tokens":64}\n')
+        self.assertEqual(parse_series(data,0,2),[dict(step=4,loss=1.2),dict(step=5)])
+
+    def test_series_bounds_and_single_pass(self):
+        for invalid in (None, [], "step=0\n", b"x"*32768+b"\nstep 3\n", b"step 7", b"step 7 "+b"x"*4096+b"\n"):
+            self.assertEqual(parse_series(invalid),[])
+        rows = b"".join(("step=%d | loss=1.5\n" % i).encode() for i in range(500))
+        full = b"x"*(32767-len(rows))+b"\n"+rows
+        calls = []
+        parser = PARSER["_obs_training_row"]
+        def capture(raw, *args, **kwargs):
+            calls.append(raw)
+            return parser(raw, *args, **kwargs)
+        with patch.dict(parse_series.__globals__, {"_obs_training_row":capture,"_obs_log_config":None}):
+            self.assertEqual(parse_series(full),[dict(step=i,loss=1.5) for i in range(468,500)])
+            self.assertEqual(len(calls),32)
+            calls.clear()
+            repeated = b"[rank0] step 7\n[rank1] step 7\n"*1000
+            self.assertEqual(parse_series(repeated,1,2),[dict(step=7)])
+            self.assertEqual(len(calls),2)
 
 
 if __name__ == "__main__":

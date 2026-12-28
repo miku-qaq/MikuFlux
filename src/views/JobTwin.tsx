@@ -5,6 +5,7 @@ import { Select } from '../ui'
 import type { Lang, Sample, Observation, Quality } from '../types'
 import { useTheme } from '../theme'
 import JobGroup from './JobGroup.tsx'
+import StepHistory from './StepHistory.tsx'
 import JobScene from '../twin/JobScene'
 import { recentJob, stepRate, type Job, type Point } from './jobs'
 import './job-twin.css'
@@ -327,7 +328,15 @@ function Details({
                 : 'Last log write ' + Math.floor(age / 60) + ' min ago'}
             </div>
           )}
-          <Trend {...stats} field="loss" label="Loss" now={o.loss} unit="" color="var(--teal)" />
+          <Trend
+            {...stats}
+            field="loss"
+            label={z ? 'Loss · 按采样时间' : 'Loss by sample time'}
+            now={o.loss}
+            unit=""
+            color="var(--teal)"
+          />
+          <StepHistory key={job.key} observation={o} lang={lang} />
           {(previous || rate != null) && (
             <div className="jt-step-nav">
               {previous && (
@@ -355,7 +364,7 @@ function Details({
           <LogEvents {...{ points, z, seek }} />
           {o.lr != null && (
             <div className="jt-row">
-              <span>{z ? '学习率' : 'Learning rate'}</span>
+              <span>{z ? '当前学习率' : 'Current LR'}</span>
               <b>{pretty(o.lr)}</b>
             </div>
           )}

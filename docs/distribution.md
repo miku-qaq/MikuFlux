@@ -1,8 +1,16 @@
-# macOS 正式分发
+# macOS 本地签名与正式分发
 
 日常开发使用 `npm run app`、`npm run dmg` 或 `npm run qa`。这些命令只做本地临时签名，即使设置了下方环境变量，也不会提交公证。只有 `npm run release` 或等价的 `bash scripts/build.sh --release` 才会进入正式流程。正式流程会把应用 ZIP 和 DMG 分别上传给 Apple 公证服务。它不会向 GitHub 上传安装包，也不会发布新版本。
 
-## 构建机准备
+## 本地使用
+
+`npm run dmg` 用 `codesign --sign -` 对应用和磁盘镜像分别做 ad hoc 签名。应用启用 Hardened Runtime。脚本不使用证书、私钥或时间戳服务。产物为 `build/MikuFlux.app`、`build/MikuFlux.dmg` 和 `build/MikuFlux.dmg.sha256`。
+
+[本地校验脚本](../scripts/verify-local.sh)在替换已有产物前检查版本、签名类型、标识符、运行时选项、SHA-256 与镜像完整性。它还会以只读方式挂载镜像，复查其中应用的签名、逐文件对比两个应用并检查 Applications 链接，完成后卸载。重新核验可执行 `npm run verify:local`。若单独运行过 `npm run app`，应用可能已与上次打包的内容不同，需要重新生成配套的 DMG。
+
+本地签名可用于检查内容是否发生变化，无法证明发布者身份。这些产物没有 Developer ID 签名或 Apple 公证票据。仅将校验和与镜像一起转发也不能验证来源。
+
+## 正式分发的构建机准备
 
 - 在 Mac 上准备项目依赖、Swift 工具链、`notarytool` 和 `stapler`。首次从仓库构建可运行 `npm ci`。发布前建议先通过 `npm run verify` 和 `npm run qa`。
 - 在钥匙串中准备有效的 Developer ID Application 证书及其私钥。用 `security find-identity -v -p codesigning` 检查签名身份，取双引号内的完整名称。同名有效身份多于一个时脚本会停止。

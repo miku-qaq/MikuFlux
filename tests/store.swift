@@ -149,6 +149,66 @@ private func privacy(_ file: URL) throws {
     print("✓ SQLite host isolation, inclusive ranges, duplicate replacement, DEMO rejection and redaction including WAL")
 }
 
+private func stepSeries(_ file: URL) throws {
+    let curve: [Row] = [["step": 0, "loss": 2.125], ["step": 4, "lr": 0],
+                        ["step": 8, "loss": 0, "lr": 2e-5]]
+    let latest: Row = ["started": 17, "scope": "owner", "rank": 0, "world": 4,
+                       "stepScope": "matched", "output": "file", "logAt": epoch,
+                       "step": 8, "loss": 0, "lr": 2e-5, "series": curve]
+    do {
+        let db = try Store(url: file)
+        for index in 0..<6 {
+            var frame = sample(epoch + index)
+            var processes = frame["processes"] as! [Row]
+            var job = latest
+            switch index {
+            case 0:
+                // Recheck the already-normalized wire representation at storage time.
+                job = JobObservation.clean(latest, remote: epoch)!
+            case 1: job["series"] = nil  // legacy sample
+            case 2: job["series"] = [["step": 1, "raw": secret], curve[2]] as [Row]
+            case 3: job["series"] = [["step": 2, "loss": Double.infinity], curve[2]] as [Row]
+            case 4: job["stepScope"] = "mismatch"
+            default: job["stepScope"] = nil
+            }
+            processes[0]["observation"] = job
+            var foreign = latest
+            foreign["scope"] = "other"
+            processes[1]["observation"] = foreign
+            frame["processes"] = processes
+            try db.append(frame)
+        }
+    }
+    let reopened = try Store(url: file)
+    let samples = try rows(reopened)
+    try check(samples.count == 6, "Invalid series discarded a complete sample")
+    for (index, frame) in samples.enumerated() {
+        let processes = frame["processes"] as! [Row]
+        let job = processes[0]["observation"] as! Row
+        try check(job["step"] as? Int == 8, "Missing latest logged step")
+        try check((processes[1]["observation"] as? Row)?["series"] == nil, "Foreign series persisted")
+        if index == 0 {
+            guard let saved = job["series"] as? [Row], saved.count == curve.count else {
+                throw TestFailure("Step series did not survive database reopen")
+            }
+            try check(saved.compactMap { $0["step"] as? Int } == [0, 4, 8] &&
+                      saved[0]["loss"] as? Double == 2.125 && saved[0]["lr"] == nil &&
+                      saved[1]["loss"] == nil && saved[1]["lr"] as? Double == 0 &&
+                      saved[2]["loss"] as? Double == 0 && saved[2]["lr"] as? Double == 2e-5,
+                      "Step values, optional fields or zeros changed")
+        } else {
+            try check(job["series"] == nil, "Unverified or invalid curve persisted")
+            if index != 4 { try check(job["lr"] as? Double == 2e-5, "Legacy scalar metrics lost") }
+        }
+    }
+    let files = try FileManager.default.contentsOfDirectory(at: file.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+    for item in files {
+        let data = try Data(contentsOf: item)
+        try check(data.range(of: Data(secret.utf8)) == nil, "Unexpected log field reached SQLite or WAL")
+    }
+    print("✓ SQLite step series after reopen, optional metrics, legacy scalars and rank privacy")
+}
+
 private func retention(_ file: URL) throws {
     let db = try Store(url: file)
     try db.configure(hours: 48, megabytes: 32, now: epoch - 2 * hour)
@@ -320,6 +380,7 @@ private func dayReplay(_ file: URL) throws {
             try privacy(file)
             try check(try timestamps(Store(url: file)) == [epoch, epoch + 1, epoch + 2, epoch + 4, epoch + 5], "Reopen lost rows")
             print("✓ Reopening an existing history")
+            try stepSeries(root.appendingPathComponent("series/data.sqlite"))
             try retention(root.appendingPathComponent("retention/data.sqlite"))
             try recordingWindows(root.appendingPathComponent("recordings/data.sqlite"))
             try paging(root.appendingPathComponent("paging/data.sqlite"))

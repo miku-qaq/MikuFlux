@@ -3,6 +3,76 @@ import Foundation
 
 private typealias Object = [String: Any]
 
+private func checkStepSeries(_ observed: Object, normalized: Object) {
+    let clean = normalized["series"] as! [Object]
+    precondition(clean.count == 3 && clean.compactMap { $0["step"] as? Int } == [0, 3, 7])
+    precondition(clean[0]["loss"] as? Double == 0 && clean[0]["lr"] as? Double == 1e12)
+    precondition(clean[1].count == 1 && clean[2]["loss"] as? Double == 0.419 && clean[2]["lr"] as? Double == 0.001)
+    let secondPass = JobObservation.clean(normalized, remote: 100)!
+    precondition((secondPass["series"] as? [Object])?.count == 3)
+    precondition(JSONSerialization.isValidJSONObject(secondPass))
+
+    let final: Object = ["step": 7, "loss": 0.419, "lr": 0.001]
+    func rejects(_ points: Any) {
+        var invalid = observed
+        invalid["series"] = points
+        let result = JobObservation.clean(invalid, remote: 100)!
+        precondition(result["series"] == nil && result["step"] as? Int == 7 && result["loss"] as? Double == 0.419)
+        precondition(JSONSerialization.isValidJSONObject(result))
+    }
+    rejects(NSNull())
+    rejects([Object]())
+    rejects([final])
+    rejects(["raw", final] as [Any])
+    rejects([["step": 3], ["step": 3], final] as [Object])
+    rejects([["step": 3], ["step": 2], final] as [Object])
+    for value in [-1, false, 3.0, 1.5, "3", 7, 8, Int.max, Double.nan, NSNull()] as [Any] {
+        rejects([["step": value], final] as [Object])
+    }
+    for key in ["loss", "lr"] {
+        for value in [true, -0.1, 1e12 + 1, "1.25", NSNull(), Double.nan, Double.infinity, [0]] as [Any] {
+            rejects([["step": 1, key: value], final] as [Object])
+        }
+        var wrong = final
+        wrong[key] = nil
+        rejects([["step": 1], wrong] as [Object])
+        wrong[key] = 0.5
+        rejects([["step": 1], wrong] as [Object])
+    }
+    rejects([["step": 1, "path": "private"], final] as [Object])
+    rejects([["loss": 1], final] as [Object])
+    rejects([["step": 1], ["step": 6, "loss": 0.419, "lr": 0.001]] as [Object])
+    precondition(JobObservation.clean(observed, remote: 89)?["series"] == nil)
+    precondition(JobObservation.clean(observed, remote: 3000, elapsed: 1)?["series"] == nil)
+    for (key, value) in [("output", "pipe"), ("stepScope", "mismatch"), ("stepScope", "unknown"),
+                         ("world", 1), ("rank", true), ("step", 7.0), ("lr", false)] as [(String, Any)] {
+        var bad = observed
+        bad[key] = value
+        precondition(JobObservation.clean(bad, remote: 100)?["series"] == nil)
+    }
+    var single = observed
+    single["stepScope"] = nil
+    precondition(JobObservation.clean(single, remote: 100)?["series"] == nil)
+    for key in ["rank", "world", "runId"] { single[key] = nil }
+    precondition((JobObservation.clean(single, remote: 100)?["series"] as? [Object])?.count == 3)
+    single["stepScope"] = "mismatch"
+    precondition(JobObservation.clean(single, remote: 100)?["series"] == nil)
+    single["stepScope"] = nil
+    single["loss"] = nil
+    single["lr"] = nil
+    precondition(JobObservation.clean(single, remote: 100)?["series"] == nil)
+    let maxStep = 9_007_199_254_740_991
+    single["step"] = maxStep
+    single["series"] = (0..<32).map { ["step": maxStep - 31 + $0] }
+    precondition((JobObservation.clean(single, remote: 100)?["series"] as? [Object])?.count == 32)
+    single["lr"] = Double.nan
+    precondition(JobObservation.clean(single, remote: 100)?["series"] == nil)
+    single["lr"] = nil
+    single["series"] = (0..<33).map { ["step": maxStep - 32 + $0] }
+    precondition(JobObservation.clean(single, remote: 100)?["series"] == nil)
+    print("✓ Logged step series bounds, strict ordering, rank ownership and exact latest metrics")
+}
+
 private final class Log {
     let condition = NSCondition()
     var events: [Object] = []
@@ -149,6 +219,8 @@ private final class Log {
         let observation: Object = ["started": 8192, "scope": "owner", "family": "Qwen",
             "launcher": "Megatron", "cpu": 215.7, "sm": 0, "mem": 31, "smAt": 80, "smSource": "nvml", "tp": 2,
             "heads": 32, "layers": 48, "step": 7, "loss": 0.419, "lr": 0.001, "total": 200,
+            "series": [["step": 0, "loss": 0, "lr": 1e12], ["step": 3],
+                       ["step": 7, "loss": 0.419, "lr": 0.001]] as [Object],
             "rank": 0, "world": 8, "runId": "00112233445566778899aabb", "config": true,
             "phase": "forward", "activeLayer": 0, "stepScope": "matched",
             "logAt": 91, "output": "file", "text": "private", "args": "private", "paths": "private"]
@@ -157,6 +229,7 @@ private final class Log {
         let packet = ProbeWire.prefix + (try JSONSerialization.data(withJSONObject: withJob))
         let normalized = ProbeWire.sample(packet, host:"fixture", interval:1, now:100)!
         let job = (normalized["processes"] as! [Object])[0]["observation"] as! Object
+        checkStepSeries(observation, normalized: job)
         precondition(job["sm"] as? Double == 0 && job["mem"] as? Double == 31)
         precondition(job["loss"] as? Double == 0.419 && job["total"] as? Int == 200)
         precondition(job["layers"] as? Int == 48 && job["family"] as? String == "Qwen")
@@ -172,14 +245,14 @@ private final class Log {
         shared["stepScope"] = "mismatch"
         let mismatch = JobObservation.clean(shared, remote:100)!
         precondition(mismatch["stepScope"] as? String == "mismatch" && mismatch["step"] as? Int == 7)
-        precondition(["lr", "loss", "total", "phase", "activeLayer"].allSatisfy { mismatch[$0] == nil })
+        precondition(["lr", "loss", "total", "phase", "activeLayer", "series"].allSatisfy { mismatch[$0] == nil })
         shared["stepScope"] = "unfiltered"
         precondition(JobObservation.clean(shared, remote:100)?["stepScope"] == nil)
         precondition(job["text"] == nil && job["args"] == nil && job["paths"] == nil)
         let off = ProbeWire.sample(packet, host:"fixture", interval:1, now:100, hints:false)!
         let filtered = (off["processes"] as! [Object])[0]["observation"] as! Object
         precondition(filtered["sm"] != nil && filtered["step"] == nil && filtered["family"] == nil)
-        let privateKeys = ["world", "rank", "runId", "config", "phase", "activeLayer", "stepScope"]
+        let privateKeys = ["world", "rank", "runId", "config", "phase", "activeLayer", "stepScope", "series"]
         precondition(privateKeys.allSatisfy { filtered[$0] == nil })
         for scope in ["other","unknown"] {
             var foreign = observation

@@ -225,21 +225,28 @@ func verify(_ window: NSWindow, _ web: WKWebView) {
     await run("document.querySelector('.vx-source button').click()")
     await wait(0.15)
     await run("document.querySelector('.moe-replay').click()")
-    await wait(0.5)
-    let recorded = try? await web.evaluateJavaScript(
-      """
-      document.querySelectorAll('.fr-arcs g').length === 8
-      && document.querySelectorAll('.fr-targets > div').length === 4
-      && document.querySelector('.fr-key strong')?.textContent === '128'
-      && document.querySelector('nav [aria-current="page"]')?.dataset.page === 'trace'
-      && getComputedStyle(document.querySelector('nav [data-page="trace"]')).backgroundColor
-        !== getComputedStyle(document.querySelector('nav [data-page="overview"]')).backgroundColor
-      && document.querySelectorAll('.mf-trace-slot').length === 2
-      && !document.querySelector('.host .online, .demo') && !window.qaErrors.length
-      """)
-    if recorded as? Bool != true { failures += 1 }
-    log +=
-      "\(recorded as? Bool == true ? "PASS" : "FAIL") · measured two-rank MoE replay without SSH\n"
+    // Module loading and the sidebar transition can finish on different frames.
+    var recorded = false
+    for _ in 0..<40 {
+      let check = try? await web.evaluateJavaScript(
+        """
+        document.querySelectorAll('.fr-arcs g').length === 8
+        && document.querySelectorAll('.fr-targets > div').length === 4
+        && document.querySelector('.fr-key strong')?.textContent === '128'
+        && document.querySelector('nav [aria-current="page"]')?.dataset.page === 'trace'
+        && getComputedStyle(document.querySelector('nav [data-page="trace"]')).backgroundColor
+          !== getComputedStyle(document.querySelector('nav [data-page="overview"]')).backgroundColor
+        && document.querySelectorAll('.mf-trace-slot').length === 2
+        && !document.querySelector('.host .online, .demo') && !window.qaErrors.length
+        """)
+      if check as? Bool == true {
+        recorded = true
+        break
+      }
+      await wait(0.1)
+    }
+    if !recorded { failures += 1 }
+    log += "\(recorded ? "PASS" : "FAIL") · measured two-rank MoE replay without SSH\n"
     await snap("moe")
     for kind in ["PP", "TP"] {
       await run(

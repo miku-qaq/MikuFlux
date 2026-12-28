@@ -68,16 +68,28 @@ try {
       '-B',
       '-c',
       String.raw`
-import runpy, json
-api = runpy.run_path('native/observation.py')
+import json
+from pathlib import Path
+from types import SimpleNamespace
+api = {'__name__': 'fixture'}
+exec('\n'.join((Path('native') / f).read_text() for f in ['observation.py', 'nvml_driver.py', 'probe.py']), api)
 cmd = ('python pretrain_gpt.py --model-type Qwen --num-layers 32 --hidden-size 3072 '
        '--num-attention-heads 24 --seq-length 4096 --tensor-model-parallel-size 2 '
        '--pipeline-model-parallel-size 1 --global-batch-size 256')
 flags = api['observation_args'](('\0'.join(cmd.split()) + '\0').encode())
-def row(i):
+data = b'step=199 | loss=600\n'
+def read(previous, i):
+    meta = SimpleNamespace(st_size=len(data), st_dev=7, st_ino=42, st_mtime_ns=(900+i)*10**9)
+    return api['log_snapshot'](data, meta, None, None, previous)
+baseline = read(None, -21)
+rows = []
+for i in range(-20, 12):
     line = 'iteration %d/2000 | learning rate: 1.0e-4 | lm loss: %.3f\n' % (220+i, 2.85-i*.061+(i%3)*.04)
-    return dict(flags, **api['observation_log'](line.encode()))
-print(json.dumps([row(i) for i in range(12)]))
+    data += line.encode()
+    if i >= 0:
+        baseline = read(baseline.cursor, i)
+        rows.append(dict(flags, **baseline))
+print(json.dumps(rows))
 `,
     ]),
   )
@@ -158,12 +170,31 @@ print(json.dumps([row(i) for i in range(12)]))
   assert.match(await $('.jt-log strong').innerText(), /231 \/ 2000/)
   assert.equal(await $('.jt-loss b').innerText(), String(hints.at(-1).loss))
   assert.equal(await $('.jt-loss .jt-point').count(), 12)
+  // 20 steps written within the first poll interval have no associated GPU
+  // timestamp. Inspect them without moving the shared hardware time cursor.
+  const curve = $('.jsh-plot')
+  assert.equal(await $('.jsh-dot').count(), 32)
+  assert.equal(await $('.jsh-dot[data-step="199"]').count(), 0)
+  const timeBefore = await $('.toolbar time').innerText()
+  await curve.press('Home')
+  assert.equal(await curve.getAttribute('aria-valuenow'), '200')
+  await curve.press('ArrowRight')
+  assert.equal(await curve.getAttribute('aria-valuenow'), '201')
+  assert.equal(await $('.jsh-current [data-field=loss]').innerText(), String(hints.at(-1).series[1].loss))
+  assert.equal(await $('.jsh-current [data-field=lr]').innerText(), '0.0001')
+  assert.equal(await $('.toolbar time').innerText(), timeBefore)
+  assert.equal(await $('.live-indicator').innerText(), '实时')
+  await curve.press('Escape')
+  assert.equal(await curve.getAttribute('aria-valuenow'), '231')
+  await curve.blur()
   assert.equal(await $('.jt-sm .jt-point').count(), 48)
   assert.match(await $('.jt-meta').innerText(), /\d\d:\d\d:\d\d\.\d{3}/)
   assert.match(await $('.jt-rate').innerText(), /15 步/)
   await shot('model')
   await $('.jt-step-nav button').click()
   await page.waitForFunction(() => document.querySelector('.jt-log strong')?.innerText.includes('230 /'))
+  assert.equal(await curve.getAttribute('aria-valuemax'), '230')
+  assert.equal(await $('.jsh-dot[data-step="231"]').count(), 0)
   await $('.live-button').click()
   await page.waitForFunction(() => document.querySelector('.jt-log strong')?.innerText.includes('231 /'))
   await $('.mf-js-toggle').click()
@@ -195,7 +226,7 @@ print(json.dumps([row(i) for i in range(12)]))
   await $('.save-wrap .popup button').filter({ hasText: 'JSON' }).click()
   const saved = (await posts()).filter((m) => m.type === 'save').at(-1)
   assert.ok(saved.text.includes('fixture-2'))
-  assert.doesNotMatch(saved.text, /observation|Qwen|logAt/)
+  assert.doesNotMatch(saved.text, /observation|Qwen|logAt|"series"/)
   const request = async (type) => (await posts()).filter((m) => m.type === type).at(-1)
   const first = end - 8640000
   const series = [0, 1, 2].map((n) => ({ ...frame(4 + n).sample, ts: first + n * 1000 }))
@@ -292,7 +323,7 @@ print(json.dumps([row(i) for i in range(12)]))
   await $('.jt-bar select').selectOption({ index: 1 })
   await $('.jt-evidence').waitFor()
   assert.match(await $('.jt-evidence').innerText(), /其他账号/)
-  assert.equal(await $('.jt-log, .jt-sm .jt-point, .mf-job-scene[data-layers]').count(), 0)
+  assert.equal(await $('.jt-log, .jt-sm .jt-point, .mf-job-scene[data-layers], .jsh-plot').count(), 0)
   assert.equal(await $('.mf-js-process strong').innerText(), '—')
   // One process has an independent driver sample on a shared device. The
   // other has no SM reading. No readings from the previous PID incarnation.

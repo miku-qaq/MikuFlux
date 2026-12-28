@@ -32,6 +32,7 @@ export interface Observation {
   batch?: number
   step?: number
   stepScope?: 'matched' | 'mismatch' // explicit log rank compared with this worker
+  series?: { step: number; loss?: number; lr?: number }[] // log order, no hardware timestamps
   total?: number
   loss?: number
   lr?: number

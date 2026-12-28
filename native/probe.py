@@ -1,5 +1,6 @@
 """MikuFlux's read-only, in-memory SSH probe. Python >=3.6, no installer."""
 import csv
+import hashlib
 import itertools
 import json
 import math
@@ -21,7 +22,7 @@ GIB = MIB * 1024
 # import its local source. Never look for a parser package on a monitored host.
 if __name__ != "__main__" and "observation_args" not in globals():
     try:
-        from observation import observation_args, observation_log
+        from observation import observation_args, observation_log, observation_series
     except ImportError:
         pass
 
@@ -199,7 +200,52 @@ def _regular_log(meta, uid):
             and not meta.st_mode & 0o022)
 
 
-def _output(folder, number, uid, rank=None, world=None):
+class LogReading(dict):
+    # Only the dictionary is sent. Local offsets and overlap checks never
+    # leave the probe, and no previous log bytes need to be retained.
+    __slots__ = ("cursor",)
+
+
+def log_snapshot(data, meta, rank, world, previous=None):
+    """Read progress as before. A curve requires a second, contiguous read.
+
+    The first observation may include a previous run in an append-only file.
+    Exclude that prefix, including a partially written line at connection time.
+    Each subsequent curve is parsed from the current tail alone.
+    """
+    if b"\0" in data or meta.st_mtime_ns <= 0:
+        return {}
+    identity = (meta.st_dev, meta.st_ino, rank, world)
+    size = meta.st_size
+    base = size - len(data)
+    boundary = size if not data or data.endswith(b"\n") else None
+    if previous is not None:
+        old_identity, old_size, old_time, old_digest, old_boundary = previous
+        anchor = max(0, old_size - 128)
+        if (old_identity == identity and old_time <= meta.st_mtime_ns and
+                base <= anchor <= old_size <= size and
+                hashlib.sha256(data[anchor-base:old_size-base]).digest() == old_digest):
+            boundary = old_boundary
+            if boundary is None:
+                end = data.find(b"\n", old_size - base)
+                if end >= 0:
+                    boundary = base + end + 1
+    first = data.find(b"\n") + 1 if base else 0
+    complete = data[:data.rfind(b"\n") + 1]
+    values = LogReading(observation_log(complete[first:], rank, world) if complete else {})
+    values.cursor = (identity, size, meta.st_mtime_ns, hashlib.sha256(data[-128:]).digest(), boundary)
+    if "step" in values:
+        values["logAt"] = meta.st_mtime_ns // 1_000_000
+        if boundary is not None and boundary < size and values.get("stepScope") != "mismatch":
+            points = observation_series(complete[max(first, boundary-base):], rank, world)
+            last = {key: values[key] for key in ("step", "loss", "lr") if key in values}
+            if (len(points) >= 2 and points[-1] == last and
+                    (rank is None or values.get("stepScope") == "matched")):
+                values["series"] = points
+    return values
+
+
+def _output(folder, number, uid, rank=None, world=None, previous=None):
     path = "fd/%d" % number
     meta = os.stat(path, dir_fd=folder)
     if stat.S_ISFIFO(meta.st_mode):
@@ -237,20 +283,12 @@ def _output(folder, number, uid, rank=None, world=None):
         if (not _regular_log(after, uid) or len(data) != size or before.st_mtime_ns != after.st_mtime_ns
                 or before.st_size != after.st_size or not os.path.samestat(os.stat(path, dir_fd=folder), before)):
             return "file", {}
-        if before.st_size > size:
-            data = data.partition(b"\n")[2]
-        # Only complete lines. Retain the final LF expected by the parser.
-        data = data[:data.rfind(b"\n") + 1]
-        result = observation_log(data, rank, world) if data and b"\0" not in data else {}
-        if "step" in result and before.st_mtime_ns > 0:
-            result["logAt"] = before.st_mtime_ns // 1_000_000
-            return "file", result
-        return "file", {}
+        return "file", log_snapshot(data, before, rank, world, previous)
     finally:
         os.close(fd)
 
 
-def owner_observation(pid, started):
+def owner_observation(pid, started, previous=None):
     """Only called for an already observed GPU PID with matching procfs owner."""
     uid = os.getuid()
     if (not globals().get("MF_JOB_HINTS", True) or uid != os.geteuid() or not started
@@ -266,14 +304,17 @@ def owner_observation(pid, started):
             except OSError:
                 data = b""
             result = observation_args(data) if data.endswith(b"\0") else {}
-            outputs = set()
+            outputs, cursors = set(), {}
             latest = {}
             for number in (1, 2):
                 if not _same_owner(folder, pid, started, uid):
                     return {}
                 try:
-                    kind, values = _output(folder, number, uid, result.get("rank"), result.get("world"))
+                    kind, values = _output(folder, number, uid, result.get("rank"), result.get("world"),
+                                           (previous or {}).get(number))
                     outputs.add(kind)
+                    if isinstance(values, LogReading):
+                        cursors[number] = values.cursor
                     if values.get("logAt", 0) > latest.get("logAt", 0):
                         latest = values
                 except OSError:
@@ -290,7 +331,9 @@ def owner_observation(pid, started):
             if result.get("activeLayer", -1) >= result.get("layers", 65536):
                 result.pop("activeLayer", None)
             result["output"] = next((x for x in ("file", "pipe", "tty") if x in outputs), "unavailable")
-            return result
+            reading = LogReading(result)
+            reading.cursor = cursors
+            return reading
         finally:
             os.close(folder)
     except (OSError, ValueError, OverflowError):
@@ -455,13 +498,14 @@ class Observations:
         if self.pmon:
             self.pmon.thread.join(0.5)
 
-    def owner_batch(self, keys):
+    def owner_batch(self, keys, cursors=None):
         end = time.monotonic() + 0.25
         data = {}
         for key in keys:
             if self.stopping.is_set() or time.monotonic() >= end:
                 break
-            data[key] = owner_observation(*key)
+            prior = (cursors or {}).get(key)
+            data[key] = owner_observation(*key, previous=prior) if prior else owner_observation(*key)
         # A stalled filesystem must not make an old result look freshly read.
         return data if time.monotonic() < end else {}
 
@@ -486,7 +530,9 @@ class Observations:
             self.offset = (offset + len(batch)) % len(keys)
             self.next_hint = now + self.HINT_PERIOD
             try:
-                self.hints = ObservationTask(batch, self.owner_batch, batch)
+                cursors = {key: self.cache[key][1].cursor for key in batch
+                           if key in self.cache and isinstance(self.cache[key][1], LogReading)}
+                self.hints = ObservationTask(batch, self.owner_batch, batch, cursors)
             except (OSError, RuntimeError):
                 self.next_hint = now + 60
 
@@ -1319,6 +1365,10 @@ def main():
             frame = dict(source=provider.source, user=user, gpus=devices, processes=processes, links=links,
                          system=system.sample(), ts=timestamp(), note=provider.note)
             payload = json.dumps(frame, allow_nan=False, separators=(",", ":"))
+            if len(payload) > 1_000_000 and processes:
+                for row in processes:
+                    row.get("observation", {}).pop("series", None)
+                payload = json.dumps(frame, allow_nan=False, separators=(",", ":"))
             if len(payload) > 1_000_000 and processes:
                 for row in processes:
                     row.pop("observation", None)

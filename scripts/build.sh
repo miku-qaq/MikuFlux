@@ -47,15 +47,24 @@ if [[ "$mode" == --release ]]; then
   release_package "$stage"
   exit 0
 fi
-codesign --force --sign - "$stage/MikuFlux.app"
+# Local builds use ad-hoc signatures. Keep signing offline even if the
+# environment also contains release credentials. Verify before replacing outputs.
+codesign --force --sign - --options runtime --timestamp=none "$stage/MikuFlux.app"
 codesign --verify --strict "$stage/MikuFlux.app"
-if [[ -e "$app" ]]; then mv "$app" "$stage/previous.app"; fi
+if [[ "$mode" == "--dmg" ]]; then
+  mkdir "$stage/image"
+  ditto "$stage/MikuFlux.app" "$stage/image/MikuFlux.app"
+  ln -s /Applications "$stage/image/Applications"
+  hdiutil create -quiet -format UDZO -volname MikuFlux -srcfolder "$stage/image" "$stage/MikuFlux.dmg"
+  identifier="$(plutil -extract CFBundleIdentifier raw -o - native/Info.plist)"
+  codesign --sign - --timestamp=none --identifier "$identifier.diskimage" "$stage/MikuFlux.dmg"
+  (cd "$stage" && shasum -a 256 MikuFlux.dmg > MikuFlux.dmg.sha256)
+  bash scripts/verify-local.sh "$stage"
+fi
+if [[ -e "$app" || -L "$app" ]]; then mv "$app" "$stage/previous.app"; fi
 mv "$stage/MikuFlux.app" "$app"
 echo "$app"
 if [[ "$mode" == "--dmg" ]]; then
-  mkdir "$stage/image"
-  cp -R "$app" "$stage/image/"
-  ln -s /Applications "$stage/image/Applications"
-  hdiutil create -quiet -ov -format UDZO -volname MikuFlux -srcfolder "$stage/image" build/MikuFlux.dmg
-  hdiutil verify build/MikuFlux.dmg
+  mv "$stage/MikuFlux.dmg" "$stage/MikuFlux.dmg.sha256" build/
+  echo "build/MikuFlux.dmg · build/MikuFlux.dmg.sha256"
 fi

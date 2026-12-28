@@ -249,6 +249,9 @@ _OBS_EVAL = _obs_re.compile(
 
 def _obs_put(row, key, token):
     key = key.lower().replace("-", "_").replace(" ", "_")
+    if key == "event" and _obs_re.fullmatch(r"""["'](?:train|training)_(?:start|restart|resume)["']""", token):
+        row["_new_run"] = True
+        return True
     if key == "event" and token in ('"moe_dispatch"', "'moe_dispatch'"):
         row["_dispatch"] = True
         return True
@@ -554,59 +557,139 @@ def _obs_step_scope(prefix, row, rank, world, dispatch):
     return "matched" if rank in labels else "mismatch"
 
 
+_OBS_NEW_RUN = _obs_re.compile(
+    r"^(?:\[[^\[\]\r\n]{1,128}\]:?[ \t]*){0,6}(?:\*{1,12}[ \t]*)?"
+    r"(?:running training|starting training|new training run|training (?:started|resumed|restarted)"
+    r"|restart(?:ing|ed)?(?: training)?|resum(?:e|ing|ed) (?:training|from checkpoint))\b", _obs_re.I)
+_OBS_BOUNDARY = object()
+
+
+def _obs_training_row(raw, rank, world, series=False):
+    """One complete line, without its LF. Keep ambiguous and unlabelled scopes distinct."""
+    if not 6 <= len(raw) <= 4096:
+        return None
+    try:
+        source = raw.decode("utf-8").rstrip("\r")
+        text = source.rsplit("\r", 1)[-1].strip()
+    except UnicodeDecodeError:
+        return None
+    text = _obs_re.sub(r"\x1b\[[0-9;]{0,32}m", "", text)
+    if _obs_re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]", text) or _OBS_EVAL.search(text):
+        return None
+    if series and _OBS_NEW_RUN.match(text):
+        return _OBS_BOUNDARY
+    prefix = _OBS_PREFIX.match(text)[0]
+    text = text[len(prefix):].strip()
+    logger = _OBS_LOGGER.match(text)
+    if logger:
+        text = text[logger.end():]
+        extra = _OBS_PREFIX.match(text)[0]
+        prefix += logger[0] + extra
+        text = text[len(extra):].strip()
+    if _OBS_ANOTHER.search(prefix):
+        return None
+    if series and prefix and _OBS_NEW_RUN.match(text):
+        return _OBS_BOUNDARY
+    if text.startswith("{"):
+        row = _obs_dict(text)
+    elif "%|" in text:
+        row = _obs_progress(text)
+    else:
+        row = _obs_text(text)
+    if row.pop("_new_run", False) and series:
+        return _OBS_BOUNDARY
+    if "step" not in row or ("total" in row and row["total"] < max(1, row["step"])):
+        return None
+    # A shared log may report another rank's step. Do not light a
+    # worker's layer when it conflicts with the explicit global rank.
+    dispatch = row.pop("_dispatch", False)
+    scope = _obs_step_scope(prefix, row, rank, world, dispatch)
+    if scope in ("matched", "mismatch"):
+        row["stepScope"] = scope
+    if dispatch:
+        # Only the entire JSON line, never a terminal redraw or a
+        # prefixed fragment from a combined multi-rank log.
+        route = _obs_dispatch(text, rank, world) if source.strip(" \t") == text else None
+        if route is not None:
+            row["route"] = route
+        row.pop("phase", None)
+    elif not row.get("phase") or scope in ("mismatch", "unknown"):
+        row.pop("phase", None)
+    if row.get("phase") not in ("forward", "backward") or row.get("activeLayer") is None:
+        row.pop("activeLayer", None)
+    return row, scope
+
+
+def observation_line(data, rank=None, world=None):
+    """Parse exactly one terminated bytes record, without seeking a config."""
+    if (not isinstance(data, bytes) or not 7 <= len(data) <= 4097
+            or not data.endswith(b"\n") or data.count(b"\n") != 1):
+        return {}
+    result = _obs_training_row(data[:-1], rank, world)
+    return result[0] if result else {}
+
+
+def _obs_lines(data):
+    """Visit only complete lines, newest first. Each byte is scanned at most once."""
+    if not isinstance(data, bytes) or len(data) > 32768:
+        return
+    end = data.rfind(b"\n")
+    while end > 0:
+        start = data.rfind(b"\n", 0, end) + 1
+        if 6 <= end - start <= 4096:
+            yield start, data[start:end]
+        end = start - 1
+
+
 def observation_log(data, rank=None, world=None):
     """Newest complete training record only. The caller removes the leading fragment."""
-    if not isinstance(data, bytes) or len(data) > 32768:
-        return {}
-    lines = data.split(b"\n")
-    for index in range(len(lines) - 2, -1, -1):
-        raw = lines[index]
-        if not 6 <= len(raw) <= 4096:
-            continue
-        try:
-            source = raw.decode("utf-8").rstrip("\r")
-            text = source.rsplit("\r", 1)[-1].strip()
-        except UnicodeDecodeError:
-            continue
-        text = _obs_re.sub(r"\x1b\[[0-9;]{0,32}m", "", text)
-        if _obs_re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]", text) or _OBS_EVAL.search(text):
-            continue
-        prefix = _OBS_PREFIX.match(text)[0]
-        text = text[len(prefix):].strip()
-        logger = _OBS_LOGGER.match(text)
-        if logger:
-            text = text[logger.end():]
-            extra = _OBS_PREFIX.match(text)[0]
-            prefix += logger[0] + extra
-            text = text[len(extra):].strip()
-        if _OBS_ANOTHER.search(prefix):
-            continue
-        if text.startswith("{"):
-            row = _obs_dict(text)
-        elif "%|" in text:
-            row = _obs_progress(text)
-        else:
-            row = _obs_text(text)
-        if "step" in row and ("total" not in row or row["total"] >= max(1, row["step"])):
-            # A shared log may report another rank's step. Do not light a
-            # worker's layer when it conflicts with the explicit global rank.
-            dispatch = row.pop("_dispatch", False)
-            scope = _obs_step_scope(prefix, row, rank, world, dispatch)
-            if scope in ("matched", "mismatch"):
-                row["stepScope"] = scope
-            if dispatch:
-                # Only the entire JSON line, never a terminal redraw or a
-                # prefixed fragment from a combined multi-rank log.
-                route = _obs_dispatch(text, rank, world) if source.strip(" \t") == text else None
-                if route is not None:
-                    row["route"] = route
-                row.pop("phase", None)
-            elif not row.get("phase") or scope in ("mismatch", "unknown"):
-                row.pop("phase", None)
-            if row.get("phase") not in ("forward", "backward") or row.get("activeLayer") is None:
-                row.pop("activeLayer", None)
-            config = _obs_log_config(b"\n".join(lines[:index]))
+    for offset, raw in _obs_lines(data):
+        result = _obs_training_row(raw, rank, world)
+        if result:
+            row = result[0]
+            config = _obs_log_config(data[:max(0, offset - 1)])
             if config:
                 row["config"] = config
             return row
     return {}
+
+
+def observation_series(data, rank=None, world=None):
+    """Newest 32 distinct training steps, oldest first. No timestamps or interpolation."""
+    series = []
+    required = "matched" if rank is not None or world is not None else None
+    total = None
+    # Repeated prints and interleaved workers often repeat identical bytes.
+    # Cache briefly within this call only. Revisit order even on a cache hit,
+    # since a repeated earlier value may also be evidence of a restart.
+    parsed = {}
+    for _, raw in _obs_lines(data):
+        if raw not in parsed:
+            if _OBS_CONFIG_START.match(raw) or _OBS_CONFIG_END.match(raw):
+                break
+            if len(parsed) >= 16:
+                parsed.clear()
+            parsed[raw] = _obs_training_row(raw, rank, world, series=True)
+        result = parsed[raw]
+        if result is _OBS_BOUNDARY:
+            break
+        if not result or result[1] != required:
+            continue
+        row = result[0]
+        # Work backwards in file order, never sorting records from two runs
+        # into one curve. A repeated step contributes the newest line alone.
+        step = row["step"]
+        if series and step > series[-1]["step"]:
+            break
+        if "total" in row:
+            if ((total is not None and total != row["total"])
+                    or (series and row["total"] < series[0]["step"])):
+                break
+            total = row["total"]
+        if series and step == series[-1]["step"]:
+            continue
+        series.append({k: row[k] for k in ("step", "loss", "lr") if k in row})
+        if len(series) == 32:
+            break
+    series.reverse()
+    return series

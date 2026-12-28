@@ -27,8 +27,14 @@ enum JobDesktop {
           "temp": 67, "power": 111, "powerLimit": 188, "clock": 1000, "memClock": 2000,
           "ecc": 0, "rx": 50, "tx": 60, "nvRx": NSNull(), "nvTx": NSNull(),
         ]
+        let step = 5 + 3 * i
+        let series: [Object] = (1...step).map {
+          ["step": $0, "loss": Double(12 - $0) / 4, "lr": 0.0001]
+        }
         let observation: Object = [
           "scope": "owner", "started": 44, "sm": 35 + i, "smAt": ts - 300, "mem": 9,
+          "step": step, "loss": Double(12 - step) / 4, "lr": 0.0001,
+          "output": "file", "logAt": ts - 200, "series": series,
         ]
         let process: Object = [
           "gpu": 2, "pid": 42, "name": "python", "user": "fixture", "memory": 3456,
@@ -130,6 +136,25 @@ enum JobDesktop {
       window.setContentSize(NSSize(width: 1440, height: 900))
       window.center()
       try await expect("!!document.querySelector('.mf-js-canvas canvas')")
+      try await expect("""
+        document.querySelectorAll('.jsh-dot').length === 11 &&
+        document.querySelectorAll('.jt-loss .jt-point').length === 3 &&
+        document.querySelector('.jsh-plot')?.getAttribute('aria-valuenow') === '11'
+        """)
+      _ = try await web.evaluateJavaScript("""
+        document.querySelector('.jsh-plot').dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowLeft',bubbles:true}))
+        """)
+      try await expect("""
+        document.querySelector('.jsh-current [data-field=step]')?.textContent === '10' &&
+        document.querySelector('.jsh-current [data-field=loss]')?.textContent === '0.5' &&
+        document.querySelector('.jt-log strong')?.textContent.includes('Step 11') &&
+        document.querySelector('.mf-js-process strong')?.textContent === '37%'
+        """)
+      _ = try await web.evaluateJavaScript("""
+        document.querySelector('.jsh-plot').dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}))
+        """)
+      try await expect("document.querySelector('.jsh-plot')?.getAttribute('aria-valuenow') === '11'")
+      print("PASS native log steps, loss inspection and independent hardware cursor")
       let paused = try await capture("paused", "iso")
       try await click(".mf-js-presets button")
       let front = try await capture("front", "front")

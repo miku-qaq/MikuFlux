@@ -52,8 +52,9 @@
 1. [Panels.tsx](../src/Panels.tsx) 中的 `jobHints` 默认开启。[useSources.ts](../src/useSources.ts) 把开关随 `connect` 发给桌面端。[Collector.swift](../native/Collector.swift) 为每个会话保存开关，关闭时在探针前写入固定的 `MF_JOB_HINTS = False`，跳过启动参数与输出文件检查。切换设置不清除已有历史，也不影响独立的事件订阅。
 2. [build.sh](../scripts/build.sh) 将纯解析函数 [observation.py](../native/observation.py)、驱动适配器 [nvml_driver.py](../native/nvml_driver.py) 与 [probe.py](../native/probe.py) 拼成单个脚本。其中的 `Observations` 仅处理设备工具返回的进程。`started` 取 Linux 进程启动时的时钟滴答数，用于区分复用的 PID。`scope` 标记本账号、其他账号或归属未知。进程 CPU 根据连续采样计算，跨卡只计一份。进程活动按卡号、PID、启动时刻、设备标识及 UID 核对。优先使用 NVML，未取得该设备的可匹配样本时使用异步 pmon。只有连续两次出现的进程身份才能接收本次 NVML 活动数据。
 3. 本账号的参数与日志检查在后台轮询，间隔至少 5 秒，每批最多 8 个进程。读取前后复核同一进程和 UID，按已打开的文件描述符校验并定位读取日志尾部。日志与参数检查、pmon 查询各自最多同时执行一个任务。整批参数与日志识别耗时达到 250 ms 时丢弃结果。缓存只对仍可见的同一进程生效，最长 15 秒。这个期限约束探针的读取结果，日志文件本身可能更旧。原始参数、日志行和文件路径不会进入观测字段。
-4. 在 `MF1` 帧中，序列化内容超过 1,000,000 字符时先去掉观测，仍超限再将进程表置为未知。`ProbeWire` 接收时及 [Store.swift](../native/Store.swift) 落盘前均调用 [JobObservation.clean](../native/Observation.swift) 校验固定类别、数值和时间。接收端只在本账号且开关开启时接纳模型与日志字段。SQLite 可保留筛选后的配置、步号、损失和活动读数，单独的实时可执行路径 `command` 在入库前清空。[desktop.ts](../src/desktop.ts) 的 `exportSamples` 在生成 JSON 或 CSV 前同时清空 `command` 并移除整个 `observation`。
+4. 在 `MF1` 帧中，序列化内容超过 1,000,000 字符时先去掉训练步序列，再去掉观测，仍超限时将进程表置为未知。`ProbeWire` 接收时及 [Store.swift](../native/Store.swift) 落盘前均调用 [JobObservation.clean](../native/Observation.swift) 校验固定类别、数值和时间。接收端只在本账号且开关开启时接纳模型与日志字段。SQLite 可保留筛选后的配置、步号、损失和活动读数，单独的实时可执行路径 `command` 在入库前清空。[desktop.ts](../src/desktop.ts) 的 `exportSamples` 在生成 JSON 或 CSV 前同时清空 `command` 并移除整个 `observation`。
 5. [任务分组](job-groups.md)只在界面层使用明确的作业摘要和 Rank 信息。历史、暂停和缺测时不合并其他主机的实时数据。阶段、层组和专家派发来自标准输出或标准错误中符合条件的最近记录。每个进程与卡号保留独立的历史轨迹。
+6. `log_snapshot` 在远端内存中按进程身份和输出文件描述符记录读取位置。只有 `series` 中经过校验的数值进入采样帧。[StepHistory.tsx](../src/views/StepHistory.tsx) 仅展示当前样本的序列，横轴为步号。硬件回看与步速估算仍只使用采样中的最近进度，避免为同一批日志虚构单步时刻。
 
 ## 界面和渲染
 

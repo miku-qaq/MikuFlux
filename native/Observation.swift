@@ -9,6 +9,45 @@ enum JobObservation {
         "ResNet", "Stable Diffusion"])
     private static let launchers = Set(["Megatron", "DeepSpeed", "torchrun", "Transformers", "Accelerate", "PyTorch", "UniAP"])
 
+    private static func bounded(_ value: Any?, max: Double) -> Double? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              n.doubleValue.isFinite, n.doubleValue >= 0, n.doubleValue <= max else { return nil }
+        return n.doubleValue
+    }
+
+    // The latest point must match the independently checked file observation.
+    // Reject the whole curve on a bad point so gaps cannot conceal a reset.
+    private static func series(_ row: Object, job: Object, step: Int) -> [Object]? {
+        guard let items = row["series"] as? [Any], (2...32).contains(items.count),
+              let latest = row["step"] as? NSNumber, !CFNumberIsFloatType(latest) else { return nil }
+        // An invalid rank must not silently turn a shared log into a single-worker log.
+        if row["rank"] != nil || row["world"] != nil || row["runId"] != nil || row["stepScope"] != nil {
+            guard job["rank"] != nil, job["stepScope"] as? String == "matched" else { return nil }
+        }
+        var accepted = [Object]()
+        var previous = -1
+        for item in items {
+            guard let point = item as? Object, point.count <= 3,
+                  let n = point["step"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                  !CFNumberIsFloatType(n), let i = Int(exactly: n), previous < i, i <= step
+            else { return nil }
+            var clean: Object = ["step": i]
+            for key in ["loss", "lr"] where point[key] != nil {
+                guard let v = bounded(point[key], max: 1e12) else { return nil }
+                clean[key] = v
+            }
+            guard point.count == clean.count else { return nil }
+            accepted.append(clean)
+            previous = i
+        }
+        guard previous == step, let last = accepted.last else { return nil }
+        for key in ["loss", "lr"] {
+            guard (row[key] == nil || job[key] != nil),
+                  (last[key] as? Double) == (job[key] as? Double) else { return nil }
+        }
+        return accepted
+    }
+
     private static func dispatch(_ value: Any?, world: Int) -> [String: Int]? {
         guard let route = value as? Object, route.count == 3 else { return nil }
         func count(_ key: String, limit: Int) -> Int? {
@@ -25,9 +64,7 @@ enum JobObservation {
     static func clean(_ value: Any?, remote: Int, hints: Bool = true, elapsed: Double? = nil) -> Object? {
         guard let row = value as? Object else { return nil }
         func amount(_ key: String, _ max: Double) -> Double? {
-            guard let n = row[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
-                  n.doubleValue >= 0, n.doubleValue <= max else { return nil }
-            return n.doubleValue
+            bounded(row[key], max: max)
         }
         func integer(_ key: String, max: Int = 9_007_199_254_740_991, min: Int = 1) -> Int? {
             guard let n = amount(key, Double(max)), let i = Int(exactly: n), i >= min else { return nil }
@@ -76,6 +113,7 @@ enum JobObservation {
                 job["total"] = integer("total", min: Swift.max(1, step))
                 job["loss"] = amount("loss", 1e12)
                 job["lr"] = amount("lr", 1e12)
+                job["series"] = series(row, job: job, step: step)
                 if row["route"] != nil {
                     if row["phase"] == nil, row["activeLayer"] == nil, let world = job["world"] as? Int {
                         job["route"] = dispatch(row["route"], world: world)

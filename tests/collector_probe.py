@@ -853,7 +853,7 @@ class ObservationTests(unittest.TestCase):
             self.assertEqual(result,dict(launcher="Megatron",family="GPT",layers=32,
                                          output="file",step=11,logAt=180,loss=1.2))
             data.assert_called_once_with(9,"cmdline",16384)
-            self.assertEqual(output.call_args_list, [call(9,1,self.uid,None,None),call(9,2,self.uid,None,None)])
+            self.assertEqual(output.call_args_list, [call(9,1,self.uid,None,None,None),call(9,2,self.uid,None,None,None)])
             verify.side_effect = [True,True,True,False]
             output.side_effect = [("pipe",{}),("tty",{})]
             self.assertEqual(probe.owner_observation(42,111), {})
@@ -876,7 +876,7 @@ class ObservationTests(unittest.TestCase):
                 row = probe.observation_log(text, 1)
                 output.side_effect = [("pipe",{}),("file",dict(row, logAt=180))]
                 result = probe.owner_observation(42,111)
-                self.assertEqual(output.call_args, call(9,2,self.uid,1,2))
+                self.assertEqual(output.call_args, call(9,2,self.uid,1,2,None))
                 self.assertEqual(result.get("phase"), phase)
                 self.assertEqual(result.get("activeLayer"), layer)
                 self.assertTrue(result["config"] is True)
@@ -908,6 +908,84 @@ class ObservationTests(unittest.TestCase):
     def meta(self, mode=stat.S_IFREG | 0o600, uid=None, links=1, size=20):
         return Record(st_dev=1,st_ino=2,st_mode=mode,st_uid=self.uid if uid is None else uid,
                       st_nlink=links,st_size=size,st_mtime_ns=1750000000123456789)
+
+    def snapshot(self, data, prior=None, rank=None, world=None, **overrides):
+        meta = self.meta(size=len(data))
+        vars(meta).update(overrides)
+        return probe.log_snapshot(data[-32768:], meta, rank, world, getattr(prior, "cursor", None))
+
+    def test_log_baseline_excludes_prior_run_and_partially_written_line(self):
+        old = b"step=179 | loss=8\nstep 180 | loss: 7\nstep=181 | loss="
+        baseline = self.snapshot(old)
+        self.assertEqual(baseline["step"], 180)
+        self.assertNotIn("series", baseline)
+        partial = self.snapshot(old + b"6", baseline)
+        current = old + b"6\nstep 182 | loss: 5\nstep 183 | loss: 4\nstep=184 | loss=3"
+        latest = self.snapshot(current, partial)
+        self.assertEqual(latest["series"], [dict(step=182, loss=5), dict(step=183, loss=4)])
+        self.assertEqual(latest["step"], 183)
+        self.assertEqual(self.snapshot(current, latest), latest)
+        finished = self.snapshot(current + b"\n", latest)
+        self.assertEqual(finished["series"][-1], dict(step=184, loss=3))
+        self.assertNotIn("cursor", json.dumps(finished))
+        self.assertNotIn("series", self.snapshot(current))
+
+    def test_log_rotation_overwrite_rank_change_and_lost_overlap_reset_the_curve(self):
+        initial = b"step=1 | loss=2\n"
+        base = self.snapshot(initial)
+        complete = initial + b"step=2 | loss=1\nstep=3 | loss=0\n"
+        valid = self.snapshot(complete, base)
+        self.assertEqual([p["step"] for p in valid["series"]], [2, 3])
+        for changed in (self.snapshot(complete, base, st_ino=5),
+                        self.snapshot(complete, base, st_dev=9),
+                        self.snapshot(complete, base, st_mtime_ns=100),
+                        self.snapshot(complete.replace(b"step=1", b"step=0"), base),
+                        self.snapshot(initial, valid),
+                        self.snapshot(initial + b"x"*33000 + b"\n" + complete, base)):
+            self.assertNotIn("series", changed)
+        shared = initial + b"[rank0] step=4 | loss=9\n[rank0] step=5 | loss=7\n"
+        self.assertNotIn("series", self.snapshot(shared, base, 0, 2))
+        worker = self.snapshot(initial, rank=0, world=2)
+        current = self.snapshot(shared, worker, 0, 2)
+        self.assertEqual(current["series"], [dict(step=4, loss=9), dict(step=5, loss=7)])
+        foreign = self.snapshot(shared + b"[rank1] step=6 | loss=3\n", current, 0, 2)
+        self.assertEqual(foreign["stepScope"], "mismatch")
+        self.assertNotIn("series", foreign)
+
+    def test_log_growth_keeps_only_complete_bounded_tail(self):
+        baseline = b"a"*33000 + b"\n"
+        points = b"".join(("step %d | loss: %d\n" % (i, i)).encode() for i in range(40))
+        current = self.snapshot(baseline + points, self.snapshot(baseline))
+        self.assertEqual([p["step"] for p in current["series"]], list(range(8, 40)))
+        self.assertEqual(self.snapshot(points + b"\0"), {})
+
+    def test_cursor_survives_poll_but_not_a_process_disappearance(self):
+        key = 42, 111
+        initial = b"step=0 | loss=5\n"
+        data = initial
+        def output(folder, number, uid, rank, world, previous):
+            if number == 2:
+                return "pipe", {}
+            return "file", probe.log_snapshot(data, self.meta(size=len(data)), rank, world, previous)
+        with patch.object(probe.os, "open", return_value=9), patch.object(probe.os, "close"), \
+             patch.object(probe, "_same_owner", return_value=True), \
+             patch.object(probe, "_proc_bytes", return_value=self.ARGS), \
+             patch.object(probe, "_output", side_effect=output):
+            def poll():
+                now = probe.time.monotonic()
+                self.obs.next_hint = 0
+                self.obs.private({key: [{}]}, now)
+                self.obs.hints.thread.join(1)
+                row = {}
+                self.obs.private({key: [row]}, now + 1)
+                return row
+            self.assertNotIn("series", poll())
+            data += b"step=1 | loss=4\nstep=2 | loss=3\n"
+            current = poll()
+            self.assertEqual(current["series"], [dict(step=1, loss=4), dict(step=2, loss=3)])
+            self.assertNotIn("cursor", json.dumps(current))
+            self.obs.private({}, probe.time.monotonic())
+            self.assertNotIn("series", poll())
 
     def test_special_foreign_and_untrusted_descriptors_are_not_opened(self):
         for meta, target, kind in [
