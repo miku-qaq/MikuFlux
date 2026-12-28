@@ -171,6 +171,11 @@ export function demoSample(
     demo: true,
     phase,
     system: {
+      cpuModel: [
+        'AMD EPYC 7763 64-Core Processor',
+        'Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz',
+        'Kunpeng 920',
+      ][h],
       cpu: r(7 + 42 * load),
       cores: 128,
       memTotal: 524288,

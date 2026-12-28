@@ -11,7 +11,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import type { Host, Lang, RenderSettings } from './types'
+import type { GPU, Host, Lang, RenderSettings } from './types'
+import { modelName } from './deviceNames'
 import { fmt, gib, online, percent, rate, stamp, summary } from './model'
 import { canConnect, connectionLabel, Icon, Meter, Select, statusText, Toggle } from './ui'
 import { connectionHelp } from './connectionHelp'
@@ -280,6 +281,12 @@ export function Alerts({
     </div>
   )
 }
+function deviceCount(devices: GPU[]) {
+  const npus = devices.filter((g) => g.vendor === 'Ascend').length
+  const gpus = devices.length - npus
+  return [gpus || !npus ? gpus + ' GPU' : '', npus ? npus + ' NPU' : ''].filter(Boolean).join(' · ')
+}
+
 export function Overview({
   hosts,
   lang,
@@ -302,7 +309,7 @@ export function Overview({
         <Network size={18} />
         {z ? '集群总览' : 'Cluster overview'}
         <small>
-          {live.length} / {hosts.length} {z ? '在线' : 'online'} · {gpus.length} GPU
+          {live.length} / {hosts.length} {z ? '在线' : 'online'} · {deviceCount(gpus)}
         </small>
       </h3>
       {!demo && !live.length && (
@@ -322,7 +329,9 @@ export function Overview({
       )}
       {hosts.map((h) => {
         const s = h.sample,
-          data = summary(s)
+          data = summary(s),
+          cpu = modelName(s?.system?.cpuModel),
+          missing = z ? '型号未采集' : 'Model unavailable'
         return (
           <section key={h.name}>
             <header>
@@ -347,7 +356,7 @@ export function Overview({
               <>
                 <div className="summary">
                   <span>
-                    {data.count} GPU · {data.idle ?? '—'} {z ? '空闲' : 'idle'}
+                    {deviceCount(s.gpus)} · {data.idle ?? '—'} {z ? '空闲' : 'idle'}
                   </span>
                   <span>CPU {fmt(s.system?.cpu, '%')}</span>
                   <span>RAM {gib(s.system?.memUsed)} GiB</span>
@@ -355,17 +364,35 @@ export function Overview({
                     ↓ {rate(s.system?.netRx)} ↑ {rate(s.system?.netTx)}
                   </span>
                 </div>
-                {s.gpus.map((g) => (
-                  <div key={g.index} className="overview-gpu">
-                    <b>GPU {g.index}</b>
-                    <span>{g.name}</span>
-                    <Meter value={g.util} />
-                    <b>{fmt(g.util, '%')}</b>
-                    <Meter value={percent(g.memUsed, g.memTotal)} color="var(--blue)" />
-                    <b>{gib(g.memUsed)} GiB</b>
-                    <b>{fmt(g.temp, ' °C')}</b>
-                  </div>
-                ))}
+                <div className="mf-overview-cpu">
+                  <b>CPU</b>
+                  <span className="mf-cpu-model" data-missing={!cpu}>
+                    {cpu || missing}
+                  </span>
+                  {s.system?.cores != null && (
+                    <span>
+                      {s.system.cores} {z ? '个逻辑处理器' : 'logical CPUs'}
+                    </span>
+                  )}
+                </div>
+                {s.gpus.map((g) => {
+                  const name = modelName(g.name)
+                  return (
+                    <div key={g.index} className="overview-gpu">
+                      <b>
+                        {g.vendor === 'Ascend' ? 'NPU' : 'GPU'} {g.index}
+                      </b>
+                      <span className="mf-device-model" data-missing={!name} title={name}>
+                        {name || missing}
+                      </span>
+                      <Meter value={g.util} />
+                      <b>{fmt(g.util, '%')}</b>
+                      <Meter value={percent(g.memUsed, g.memTotal)} color="var(--blue)" />
+                      <b>{gib(g.memUsed)} GiB</b>
+                      <b>{fmt(g.temp, ' °C')}</b>
+                    </div>
+                  )
+                })}
               </>
             )}
           </section>

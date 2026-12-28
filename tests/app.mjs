@@ -124,6 +124,10 @@ try {
   for (const id of ['overview', 'gpu', 'process', 'alerts', 'timeline']) {
     await $('[data-page="' + id + '"]').click()
     await shot(id)
+    if (id === 'overview') {
+      assert.match(await $('.mf-overview-cpu').first().innerText(), /EPYC 7763/)
+      assert.match(await $('.overview-gpu .mf-device-model').first().innerText(), /H100/)
+    }
   }
   await $('.tabs button').nth(1).click()
   await shot('trace')

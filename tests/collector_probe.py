@@ -1171,6 +1171,41 @@ class ObservationTests(unittest.TestCase):
 
 
 class SystemTests(unittest.TestCase):
+    def test_cpu_model_priority_and_mixed_packages(self):
+        xeon = "Intel(R) Xeon(R) Gold 6348 CPU @ 2.60GHz"
+        amd = "AMD EPYC 7763 64-Core Processor"
+        text = ("Processor : generic fallback\nprocessor : 0\nmodel name\t:   Intel(R)  Xeon(R) Gold 6348 CPU @ 2.60GHz\n"
+                "processor : 1\nmodel name: " + xeon + "\nSerial : private-value\n")
+        self.assertEqual(probe.cpu_model(text), xeon)
+        self.assertEqual(probe.cpu_model(text + "model name: " + amd), xeon + " + " + amd)
+        self.assertEqual(probe.cpu_model("CPU model : Loongson-3A5000"), "Loongson-3A5000")
+        self.assertEqual(probe.cpu_model("cpu : POWER9"), "POWER9")
+
+    def test_cpu_model_arm_and_missing(self):
+        generic = ("processor : 0\nCPU implementer : 0x41\nCPU part : 0xd0c\n"
+                   "Hardware : Example Board\nModel : Private Name\nSerial : never-export\n")
+        self.assertIsNone(probe.cpu_model(generic))
+        self.assertEqual(probe.cpu_model(generic + "Processor : ARMv7 Processor rev 3 (v7l)"),
+                         "ARMv7 Processor rev 3 (v7l)")
+        for value in ("", "  ", "unknown", "N/A", "123", "0xd0c", "Bad\x00name", "Serial: private",
+                      "CPU UUID private", "M" * 161, "X" * 79 + "\nmodel name: " + "Y" * 79):
+            self.assertIsNone(probe.cpu_model("model name: " + value))
+        self.assertEqual(probe.cpu_model("model name: " + "M" * 160), "M" * 160)
+
+    def test_cpu_model_cached_per_session_and_omitted_if_unavailable(self):
+        def source(path):
+            return "model name : Example CPU\nSerial : private" if path == "/proc/cpuinfo" else ""
+        with patch.object(probe, "read", side_effect=source) as reads, \
+             patch.object(probe.time, "monotonic", side_effect=[0, 6, 12]):
+            system = probe.SystemProvider()
+            for _ in range(2):
+                stats = system.sample()
+                self.assertEqual(stats["cpuModel"], "Example CPU")
+                self.assertNotIn("private", json.dumps(stats))
+            self.assertEqual(reads.call_args_list.count(call("/proc/cpuinfo")), 1)
+            with patch.object(probe, "read", return_value=""):
+                self.assertNotIn("cpuModel", probe.SystemProvider().sample())
+
     def test_low_frequency_missing_and_delta(self):
         def sample(t):
             return {"cpu": {0:t, 1:0, 2:0, 3:t}, "read": {"disk":t*1000}, "write": {},

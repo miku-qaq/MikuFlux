@@ -96,6 +96,10 @@
   text-overflow: ellipsis;
   min-width: 0;
 }
+.jt-caption .jt-cpu-model {
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
 .jt-detail {
   min-width: 0;
   padding: 17px 18px 20px;

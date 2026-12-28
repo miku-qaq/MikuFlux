@@ -1,3 +1,63 @@
+.mf-hw-models {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.identity .mf-hw-models {
+  margin-bottom: 0;
+}
+.mf-hw-models > div {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 6px;
+}
+.mf-hw-models dt {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.6;
+}
+.mf-hw-models dd {
+  margin: 0;
+  color: var(--strong);
+}
+.mf-hw-models b {
+  color: var(--teal);
+  font-weight: 550;
+  white-space: nowrap;
+}
+.mf-hw-models small {
+  display: block;
+}
+.mf-hw-models dd,
+.mf-device-model,
+.mf-cpu-model {
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.mf-overview-cpu {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  gap: 10px;
+  padding: 7px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.mf-overview-cpu b {
+  font-weight: 500;
+  color: var(--text);
+}
+.overview .overview-gpu span.mf-device-model {
+  white-space: normal;
+}
+.mf-hw-models [data-missing='true'],
+.overview [data-missing='true'].mf-cpu-model,
+.overview .overview-gpu [data-missing='true'].mf-device-model {
+  color: var(--dim);
+}
 .details .mf-logic-inspector h4 {
   gap: 6px;
   margin-bottom: 5px;

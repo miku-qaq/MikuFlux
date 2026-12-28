@@ -1,4 +1,5 @@
-import { LogicInspector } from './twin/LogicInspector'
+import { HardwareModels, LogicInspector } from './twin/LogicInspector'
+import { modelName } from './deviceNames'
 import type { Job } from './views/jobs'
 import { HardwareTree } from './twin/HardwareTree'
 import { useId, type ReactNode } from 'react'
@@ -110,7 +111,7 @@ function NodeStats({ s, z }: { s: Sample; z: boolean }) {
           <Cpu />
           {z ? '主机资源' : 'System'}
         </h4>
-        <Row name={'CPU · ' + (sys?.cores ?? '—') + (z ? ' 核' : ' cores')}>{fmt(sys?.cpu, '%')}</Row>
+        <Row name={(sys?.cores ?? '—') + (z ? ' 个逻辑处理器' : ' logical CPUs')}>{fmt(sys?.cpu, '%')}</Row>
         <Meter value={sys?.cpu ?? null} />
         <Row name={z ? '内存' : 'Memory'}>
           {gib(sys?.memUsed)} / {gib(sys?.memTotal)} GiB
@@ -275,7 +276,9 @@ export default function Inspector({
                       active={focused}
                     />
                   </div>
-                  <div className="model-name">{g.name}</div>
+                  <div className="model-name mf-device-model">
+                    {modelName(g.name) || (z ? '型号未采集' : 'Model unavailable')}
+                  </div>
                   <div className="uuid" title={g.uuid ?? ''}>
                     <span>{g.uuid ?? g.bus ?? '—'}</span>
                     {g.uuid && (
@@ -287,6 +290,7 @@ export default function Inspector({
                       />
                     )}
                   </div>
+                  <HardwareModels sample={s} zh={z} cpuOnly />
                 </section>
                 {logical && (
                   <LogicInspector sample={s} device={g.index} zh={z} {...{ select, processes, onJob }} />
@@ -425,9 +429,10 @@ export default function Inspector({
                       <Box />
                       {s.host}
                     </h4>
+                    <HardwareModels sample={s} zh={z} />
                     {s.gpus.map((g) => (
                       <button className="node-row" key={g.index} onClick={() => select(g.index)}>
-                        <Row name={'GPU ' + g.index}>
+                        <Row name={(g.vendor === 'Ascend' ? 'NPU ' : 'GPU ') + g.index}>
                           {fmt(g.util, '%')} · {gib(g.memUsed)} GiB
                         </Row>
                         <Meter value={g.util} />

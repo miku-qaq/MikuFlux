@@ -90,6 +90,7 @@ export interface Link {
   reverse?: Num
 }
 export interface SystemStats {
+  cpuModel?: string // Linux processor name when reported in this sample
   cpu: Num
   cores: Num
   memUsed: Num // MiB

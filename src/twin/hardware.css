@@ -211,3 +211,23 @@ button.mf-relations {
     display: none;
   }
 }
+
+.legend .mf-host-cpu {
+  margin-left: auto;
+  min-width: 0;
+  pointer-events: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--secondary);
+  font-weight: 510;
+}
+.mf-host-cpu b {
+  font: 550 10px var(--mono);
+  color: var(--teal);
+  margin-right: 3px;
+}
+.legend:has(.mf-host-cpu) > span,
+.legend:has(.mf-host-cpu) > small {
+  flex: none;
+}

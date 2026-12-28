@@ -1,6 +1,7 @@
 import * as T from 'three'
 import type { Endpoint } from './hardware'
 import type { GPU, Host, PhaseMark } from '../types'
+import { gpuLabel, modelName } from '../deviceNames'
 import { summary } from '../model'
 import { studio, type Surface } from './palette'
 import { pathName } from './peers'
@@ -22,6 +23,10 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
   const name = document.createElement('span'),
     number = document.createElement('span')
   number.style.cssText = 'font-family:ui-monospace,monospace;min-width:30px;text-align:right'
+  const model = document.createElement('small')
+  model.className = 'mf-chip-model'
+  model.style.cssText =
+    'display:inline-block;vertical-align:bottom;max-width:112px;text-overflow:ellipsis;overflow:hidden;margin-left:6px;font-size:10.5px;font-weight:500'
   const dot = document.createElement('span')
   const badge = document.createElement('b')
   badge.style.cssText =
@@ -71,19 +76,24 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
     phase?: PhaseMark['phase'],
     endpoint?: Endpoint,
     description?: string,
+    dense = false,
   ) {
     const palette = studio[theme].label
     selected = active
     let label: string,
       metric: string,
       color: string,
-      note = ''
+      note = '',
+      product = ''
     if ('status' in item) {
       const online = item.status === 'online' && !!item.sample
       const gpus = online ? item.sample!.gpus : []
       const { util, mem, idle } = summary(online ? item.sample : undefined)
       const sys = online ? item.sample?.system : undefined
       label = item.name
+      root.title = [item.name, modelName(sys?.cpuModel), ...new Set(gpus.map((g) => modelName(g.name)))]
+        .filter(Boolean)
+        .join(' · ')
       color = online ? palette.live : item.status === 'error' ? palette.fault : palette.offline
       metric = online
         ? fmt(util)
@@ -111,6 +121,9 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
           : 'No live data'
     } else {
       label = (compact ? '#' : item.vendor === 'Ascend' ? 'NPU ' : 'GPU ') + item.index
+      if (root.dataset.gpu !== String(item.index)) root.dataset.gpu = String(item.index)
+      if (description == null && root.title !== modelName(item.name)) root.title = modelName(item.name)
+      if (!compact || active) product = gpuLabel(item.name)
       metric = fmt(item.util)
       if (processes > 0) {
         note = zh ? '进程 ' + processes : processes + (processes === 1 ? ' proc' : ' procs')
@@ -142,7 +155,7 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
               : palette.busy
     }
     if (description != null) note = description
-    const key = [theme, label, metric, color, active, note, peer, zh].join('/')
+    const key = [theme, label, metric, color, active, note, peer, zh, compact, product, dense].join('/')
     if (key === last) return
     last = key
     if (!host) {
@@ -155,13 +168,20 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
       status.style.display = note ? 'block' : 'none'
     }
     name.textContent = label
+    status.textContent = note
+    if (product) {
+      model.textContent = product
+      model.style.color = palette.secondary
+      model.style.marginLeft = dense ? '0' : '6px'
+      if (dense) status.prepend(model, ' · ')
+      else name.append(model)
+    }
     if (peer && !compact) {
       badge.textContent = peer
       badge.style.color = palette.secondary
       badge.title = (zh ? '与选中卡的逻辑拓扑 · ' : 'Topology to selected GPU · ') + pathName(peer, zh)
       name.append(badge)
     }
-    status.textContent = note
     number.textContent = metric
     dot.style.background = number.style.color = color
     const state = active ? palette.active : palette.normal

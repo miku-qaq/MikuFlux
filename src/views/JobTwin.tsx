@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { Activity, ArrowLeft, Blocks, Cpu, ListFilter, Terminal, Waypoints, Info } from 'lucide-react'
+import { cpuLabel, modelName } from '../deviceNames'
 import { fmt, stamp } from '../model'
 import { Select } from '../ui'
 import type { Lang, Sample, Observation, Quality } from '../types'
@@ -579,7 +580,12 @@ export default function JobTwin({
             {log && <JobLogPlayer log={log} z={z} />}
             <div className="jt-caption">
               <Cpu size={14} />
-              <strong>{job.gpu.name}</strong>
+              <strong title={job.gpu.name}>{modelName(job.gpu.name) || device(job)}</strong>
+              {!gap && modelName(sample.system?.cpuModel) && (
+                <strong className="jt-cpu-model" title={sample.system?.cpuModel}>
+                  CPU · {cpuLabel(sample.system?.cpuModel)}
+                </strong>
+              )}
               <span>
                 {scope.layers != null
                   ? scope.config

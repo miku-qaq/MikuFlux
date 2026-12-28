@@ -181,6 +181,25 @@ enum ProbeWire {
         guard let s = value as? String, !s.isEmpty else { return nil }
         return String(s.prefix(512)).components(separatedBy: .controlCharacters).joined(separator: " ")
     }
+    // Never clip a model suffix or forward an extra cpuinfo field.
+    private static let missingModels: Set<String> = [
+        "na", "n/a", "[n/a]", "unknown", "unknown cpu", "none", "null", "not specified", "unspecified",
+        "not available", "not supported", "[not supported]", "[not found]", "[unknown error]",
+        "[insufficient permissions]", "[gpu is lost]", "to be filled by o.e.m.", "default string"
+    ]
+    private static func cpuModel(_ value: Any?) -> String? {
+        guard let raw = value as? String, (1...160).contains(raw.unicodeScalars.count),
+              raw.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+              !raw.contains(":"), !raw.contains("\u{FFFD}") else { return nil }
+        let name = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let lower = name.lowercased()
+        guard !lower.contains("serial"), !lower.contains("uuid"),
+              lower.components(separatedBy: " + ").allSatisfy({
+                  $0.rangeOfCharacter(from: .letters) != nil && !missingModels.contains($0)
+                    && !($0.hasPrefix("0x") && $0.dropFirst(2).allSatisfy(\.isHexDigit))
+              }) else { return nil }
+        return name
+    }
     private static let pciAddress = try! NSRegularExpression(
         pattern: #"\A(?:0000)?[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[01][0-9a-fA-F]\.[0-7]\z"#)
     private static func bdf(_ value: Any?) -> String? {
@@ -288,6 +307,7 @@ enum ProbeWire {
         }
         if let stats = raw["system"] as? Object {
             var system = metrics(stats, ["cpu","cores","memUsed","memTotal","swapUsed","swapTotal","diskUsed","diskTotal","read","write","netRx","netTx","load","uptime"])
+            system["cpuModel"] = cpuModel(stats["cpuModel"])
             if let measured = integer(stats["ts"]) { system["ts"] = now - max(0, stamp - measured) }
             sample["system"] = system
         }

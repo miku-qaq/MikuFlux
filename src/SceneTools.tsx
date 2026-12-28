@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { scenarios, type Scenario } from './demo'
 import { Icon, Select } from './ui'
+import { cpuLabel, modelName } from './deviceNames'
 import Workload from './Workload'
 import type { Lang, CameraAction, Sample } from './types'
 import type { Hardware } from './twin/hardware'
@@ -84,6 +85,7 @@ export default function SceneTools({
   reduced,
 }: Props) {
   const z = lang === 'zh'
+  const cpu = !cluster && modelName(sample?.system?.cpuModel)
   const scenarioPicker = (
     <Select
       cls="scenario"
@@ -297,7 +299,13 @@ export default function SceneTools({
           onClick={() => help(!hint)}
           size={14}
         />
-        <div className="spacer" />
+        {cpu ? (
+          <div className="mf-host-cpu" title={cpu}>
+            <b>CPU</b> {cpuLabel(cpu)}
+          </div>
+        ) : (
+          <div className="spacer" />
+        )}
         {!demo && sample && <small className="source-inline">{sample.source}</small>}
         <small>
           {logical

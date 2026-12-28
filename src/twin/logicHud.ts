@@ -25,7 +25,6 @@ export function makeHud(
     const tag = createLabel(hud, (focus) => props().onSelect(gpu.index, focus))
     const point = layout.grid.slots[slot]
     tag.anchor.set(point.x, 0.65, point.z)
-    tag.element.dataset.gpu = String(gpu.index)
     return tag
   })
   const workload = ordered.map(({ slot, gpu }) => {
@@ -54,16 +53,19 @@ export function makeHud(
   })
   let last = ''
   let showPeers = false
-  const note = (d: LogicalDevice, zh: boolean) => {
+  const note = (d: LogicalDevice, zh: boolean, dense: boolean) => {
     const g = d.gpu
     const v = g.memUsed != null ? (g.memUsed / 1024).toFixed(1) + ' GiB' : '—'
-    return (zh ? '显存 ' : 'VRAM ') + v + (d.pids == null ? (zh ? ' · 进程未知' : ' · PID —') : '')
+    return (
+      (dense ? '' : zh ? '显存 ' : 'VRAM ') + v + (d.pids == null ? (zh ? ' · 进程未知' : ' · PID —') : '')
+    )
   }
   function update(next: LogicalPlan, chosen: number | null, peers: boolean, pairs: Link[]) {
     const p = props(),
       zh = p.lang === 'zh'
     const compact = next.devices.length > 8 || parent.clientHeight < 385 || parent.clientWidth < 555
-    const key = [chosen, p.selected, p.lang, p.theme, p.focused, peers, compact].join('/')
+    const dense = !compact && (next.devices.length >= 6 || parent.clientWidth < 755)
+    const key = [dense, chosen, p.selected, p.lang, p.theme, p.focused, peers, compact].join('/')
     if (plan === next && last === key) return
     plan = next
     last = key
@@ -89,7 +91,8 @@ export function makeHud(
         g.index !== p.selected ? kind : undefined,
         undefined,
         undefined,
-        compact ? '' : note(d, zh),
+        compact ? '' : note(d, zh, dense),
+        dense,
       )
       tag.element.title = g.name + '  ·  ' + (d.bus ?? '') + '  ' + (d.node == null ? '' : 'NUMA ' + d.node)
       const button = workload[slot]
@@ -193,7 +196,7 @@ export function makeHud(
         }
         if (!clear(r)) return
         const blocked = faces.some((f) => overlap(f, r))
-        const score = (blocked ? 170 : 0) + priority + Math.hypot(c.x - r.x - w / 2, c.y - r.y - h / 2)
+        const score = (blocked ? 320 : 0) + priority + Math.hypot(c.x - r.x - w / 2, c.y - r.y - h / 2)
         options.push({ r, tx: c.x + ax * face.w * 0.29, ty: c.y + ay * face.h * 0.265, score })
       }
       for (const sign of [side, -side]) {
@@ -216,6 +219,23 @@ export function makeHud(
       }
       for (const j of [0, -1, 1, -2, 2]) {
         offer(c.x - w / 2, c.y - h / 2 + vertical * (face.h * 0.38 + j * (h + 6)), 0, vertical, 66)
+      }
+      // Long product labels may need to move along the clear margin above
+      // or below a row, especially where the view controls occupy a corner.
+      if (options.every((o) => o.score >= 320)) {
+        for (const sign of [vertical, -vertical]) {
+          for (const offset of [0, -0.3, 0.3, -0.6, 0.6]) {
+            for (const extra of [0, 24, 52, 80]) {
+              offer(
+                c.x - w / 2 + offset * w,
+                sign < 0 ? face.y - h - 8 - extra : face.y + face.h + 8 + extra,
+                0,
+                sign,
+                sign === vertical ? 26 : 90,
+              )
+            }
+          }
+        }
       }
       const best = options.sort((a, b) => a.score - b.score)[0]
       if (!best) {

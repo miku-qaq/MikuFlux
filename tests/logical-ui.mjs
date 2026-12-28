@@ -23,14 +23,14 @@ const gpus = [
   [3, 0, '04', ['00:01', '02:02']],
 ].map(([index, numa, bus, path]) => ({
   index,
-  name: 'NVIDIA RTX A6000',
+  name: numa === 0 ? 'NVIDIA RTX A6000' : 'NVIDIA RTX A5000',
   vendor: 'NVIDIA',
   uuid: 'fixture-' + index,
   numa,
   numaSource: 'sysfs',
   bus: '0000:' + bus + ':00.0',
   pciPath: path.map((b) => '0000:' + b + '.0'),
-  memTotal: 49140,
+  memTotal: numa === 0 ? 49140 : 24564,
   temp: 44,
   power: 85,
   powerLimit: 300,
@@ -61,7 +61,7 @@ function frame(i) {
           user: 'fixture',
           command: null,
           framework: 'pytorch-autograd',
-          memory: 32140,
+          memory: rank === 0 ? 32140 : 16140,
           elapsed: 45 + i,
           observation: {
             scope: 'owner',
@@ -93,7 +93,7 @@ function frame(i) {
     interval: 1,
     source: 'fixture',
     user: 'fixture',
-    system: null,
+    system: missing ? null : { cpuModel: 'AMD EPYC 7763 64-Core Processor', cores: 128, cpu: 14, ts: t },
     processes,
     gpus: gpus.map((g) => {
       const busy = processes?.some((p) => p.gpu === g.index)
@@ -101,7 +101,7 @@ function frame(i) {
         ...g,
         ...(missing ? { numa: null, numaSource: null, bus: null, pciPath: null } : {}),
         util: missing ? null : busy ? 80 + (i % 12) : 0,
-        memUsed: missing ? null : busy ? 32800 : 500,
+        memUsed: missing ? null : busy ? (g.numa === 0 ? 32800 : 16800) : 500,
         memUtil: missing ? null : busy ? 52 : 0,
       }
     }),
@@ -157,6 +157,18 @@ try {
   assert.equal(await $('.mf-chip-tag:visible').count(), 4)
   assert.equal(await $('.mf-logic-card').filter({ hasText: '空闲' }).count(), 4)
   assert.equal(await $('.mf-logic-work:visible').count(), 0)
+  assert.equal(await $('.mf-cpu-model').innerText(), 'AMD EPYC 7763 64-Core Processor')
+  assert.match(await $('.mf-host-cpu').innerText(), /EPYC 7763/)
+  assert.equal(await $('.mf-chip-tag[data-gpu="5"] .mf-chip-model').innerText(), 'RTX A5000')
+  assert.equal(await $('.mf-chip-tag[data-gpu="2"] .mf-chip-model').innerText(), 'RTX A6000')
+  for (const [model, cards] of [
+    ['A6000', '2, 3'],
+    ['A5000', '5, 7'],
+  ]) {
+    const group = $('.mf-hw-models dd').filter({ hasText: model })
+    assert.equal(await group.locator('small').innerText(), 'GPU ' + cards)
+    assert.match(await group.locator('b').innerText(), /× 2/)
+  }
 
   // Seek inside the training segment without relying on a local wall-clock format.
   const lane = $('.ta-lane[data-index="2"]')
@@ -194,6 +206,8 @@ try {
   await $('.mf-chip-tag[data-gpu="3"] b').filter({ hasText: 'NV4' }).waitFor()
   assert.match(await $('.mf-chip-tag[data-gpu="5"] b').innerText(), /SYS/)
   assert.equal(await $('.mf-logic-hub:visible').count(), 0)
+  assert.equal(await $('.mf-device-model').innerText(), 'NVIDIA RTX A6000')
+  assert.match(await $('.identity .mf-cpu-model').innerText(), /EPYC 7763/)
   await shot('peers')
   await checkLabels(6)
   await $('.mf-relations').click()
@@ -214,6 +228,7 @@ try {
   assert.equal(await map.locator('button').count(), 16)
   assert.equal(await map.locator('[data-seen=true]').count(), 2)
   assert.match(await recorded.getAttribute('aria-label'), /21–22.*反向 22/)
+  assert.match(await $('.jt-cpu-model').innerText(), /EPYC 7763/)
   await shot('task')
   await $('.jlp-strip').press('Home')
   await $('.mf-job-scene[data-stage="forward"]').waitFor()
@@ -235,6 +250,8 @@ try {
   await $('.mf-logic-hub[data-id="host"]').waitFor()
   assert.match(await $('.mf-logic-inspector').innerText(), /进程未采集/)
   assert.equal(await lane.locator('.ta-util').innerText(), '—')
+  assert.equal(await $('.mf-host-cpu').count(), 0)
+  assert.equal(await $('.mf-cpu-model').innerText(), '型号未采集')
   assert.equal(await $('.mf-logic-work:visible,.mf-logic-job').count(), 0)
   await $('.playback select').selectOption('4')
   await $('.playback button').nth(1).click()

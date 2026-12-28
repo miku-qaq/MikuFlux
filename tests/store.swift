@@ -149,6 +149,23 @@ private func privacy(_ file: URL) throws {
     print("✓ SQLite host isolation, inclusive ranges, duplicate replacement, DEMO rejection and redaction including WAL")
 }
 
+private func cpuHistory(_ file: URL) throws {
+    let name = "AMD EPYC 9654 96-Core Processor"
+    do {
+        let db = try Store(url: file)
+        var legacy = sample(epoch)
+        legacy["system"] = ["cores": 192]
+        try db.append(legacy)
+        var current = sample(epoch + 1)
+        current["system"] = ["cores": 192, "cpuModel": name] as Row
+        try db.append(current)
+    }
+    let saved = try rows(Store(url: file)).compactMap { $0["system"] as? Row }
+    try check(saved.count == 2 && saved[0]["cpuModel"] == nil && saved[0]["cores"] as? Int == 192 &&
+              saved[1]["cpuModel"] as? String == name, "CPU model missing or backfilled into legacy history")
+    print("✓ SQLite CPU model after reopen and legacy frames without model names")
+}
+
 private func eventHistory(_ file: URL) throws {
     let events: [Row] = [["step": 3, "phase": "forward", "activeLayer": 0],
                          ["step": 3, "route": ["peer":1, "tokens":33, "expert":2]],
@@ -415,6 +432,7 @@ private func dayReplay(_ file: URL) throws {
             try privacy(file)
             try check(try timestamps(Store(url: file)) == [epoch, epoch + 1, epoch + 2, epoch + 4, epoch + 5], "Reopen lost rows")
             print("✓ Reopening an existing history")
+            try cpuHistory(root.appendingPathComponent("cpu/data.sqlite"))
             try eventHistory(root.appendingPathComponent("events/data.sqlite"))
             try stepSeries(root.appendingPathComponent("series/data.sqlite"))
             try retention(root.appendingPathComponent("retention/data.sqlite"))

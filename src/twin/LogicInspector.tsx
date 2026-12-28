@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { ArrowUpRight, Box, ChevronRight, Layers } from 'lucide-react'
 import { fmt, gib, idle } from '../model'
+import { modelName } from '../deviceNames'
 import { Meter } from '../ui'
 import type { Sample } from '../types'
 import type { Job } from '../views/jobs'
@@ -15,6 +16,53 @@ interface Props {
   select: (index: number) => void
   processes: () => void
   onJob?: (job: Job) => void
+}
+
+// Keep this identity tied to the displayed sample, including during playback.
+// The selected device already has its own name and UUID above the CPU row.
+export function HardwareModels({
+  sample,
+  zh,
+  cpuOnly = false,
+}: Pick<Props, 'sample' | 'zh'> & { cpuOnly?: boolean }) {
+  const missing = zh ? '型号未采集' : 'Model unavailable'
+  const cpu = modelName(sample.system?.cpuModel)
+  const groups = new Map<string, { type: string; name: string; indices: number[] }>()
+  if (!cpuOnly) {
+    for (const g of sample.gpus) {
+      const type = g.vendor === 'Ascend' ? 'NPU' : 'GPU'
+      const name = modelName(g.name)
+      const key = type + '/' + name
+      if (!groups.has(key)) groups.set(key, { type, name, indices: [] })
+      groups.get(key)!.indices.push(g.index)
+    }
+  }
+  return (
+    <dl className="mf-hw-models">
+      <div>
+        <dt>CPU</dt>
+        <dd className="mf-cpu-model" data-missing={!cpu}>
+          {cpu || missing}
+        </dd>
+      </div>
+      {Array.from(groups, ([key, { type, name, indices }]) => (
+        <div key={key}>
+          <dt>{type}</dt>
+          <dd>
+            <span className="mf-device-model" data-missing={!name}>
+              {name || missing}
+            </span>
+            {indices.length > 1 && <b> × {indices.length}</b>}
+            {groups.size > 1 && (
+              <small>
+                {type} {indices.sort((a, b) => a - b).join(', ')}
+              </small>
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  )
 }
 
 // The process list, hardware and log must all belong to the selected sample.
@@ -192,6 +240,7 @@ export function LogicInspector({ sample, device, zh, processes, select, onJob }:
           {caption} <ChevronRight />
         </button>
       </h4>
+      {!single && <HardwareModels sample={sample} zh={zh} />}
       {lanes.map((d) => (
         <Lane key={d.slot + '/' + d.gpu.index} device={d} {...{ sample, single, zh, select, onJob }} />
       ))}

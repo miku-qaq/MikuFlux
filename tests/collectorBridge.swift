@@ -3,6 +3,37 @@ import Foundation
 
 private typealias Object = [String: Any]
 
+private func checkCPUModel() throws {
+    func model(_ value: Any?) throws -> String? {
+        var stats: Object = ["cores": 48, "cpu": 0, "serial": "private", "cpuinfo": "private"]
+        stats["cpuModel"] = value
+        let row: Object = ["ts": 7, "source": "fixture", "gpus": [Object](), "system": stats]
+        let line = ProbeWire.prefix + (try JSONSerialization.data(withJSONObject: row))
+        let sample = ProbeWire.sample(line, host: "fixture", interval: 1, now: 11, hints: false)!
+        let result = sample["system"] as! Object
+        precondition(result["cores"] as? Int == 48 && result["cpu"] as? Int == 0)
+        precondition(result["serial"] == nil && result["cpuinfo"] == nil)
+        precondition(result["cpuModel"] == nil || result["cpuModel"] is String)
+        return result["cpuModel"] as? String
+    }
+    let limit = String(repeating: "A", count: 160)
+    for name in ["Intel(R) Xeon(R) Gold 6430 @ 2.10GHz", "AMD Ryzen 7 w/ Radeon Graphics",
+                 "Cortex-A55 + Cortex-A76", "鲲鹏 920", limit] {
+        let result = try model(name)
+        precondition(result == name)
+    }
+    let trimmed = try model("  AMD   EPYC  9654  ")
+    precondition(trimmed == "AMD EPYC 9654")
+    for value in [nil, NSNull(), false, 5, ["CPU"], ["model": "CPU"], "", "   ", "0", "0xA3", " N/A ",
+                  "Unknown", "NA", "[Not Supported]", "Unknown + Cortex-A55", "CPU\nSerial: x",
+                  "CPU\u{0000}x", "CPU\u{202E}x", "CPU\u{2028}x", "CPU\u{FFFD}", "Serial xyz",
+                  "UUID xyz", "Serial: xyz", limit + "x"] as [Any?] {
+        let result = try model(value)
+        precondition(result == nil, "Invalid CPU name accepted")
+    }
+    print("✓ Optional CPU model, model length, placeholder and control filtering, legacy system metrics")
+}
+
 private func checkPciLocality() throws {
     func validated(_ rows: [Object]) throws -> [Object] {
         let body: Object = ["ts": 7, "source": "fixture", "gpus": rows]
@@ -252,6 +283,7 @@ private final class Log {
         precondition(ProbeWire.sample(Data("banner".utf8), host: "x", interval: 1, now: 0) == nil)
         precondition(JSONSerialization.isValidJSONObject(sample))
         print("✓ Wire schema, host pinning, missing metrics, unsupported process mappings and malformed input")
+        try checkCPUModel()
         try checkPciLocality()
 
         let hints: [Any] = ["pytorch", "pytorch-autograd", "pt_autograd_3", "pytorch\n", NSNull(), 1]

@@ -664,12 +664,38 @@ def rates(before, after, dt, factor=1):
     return round(sum(deltas) * factor / dt / 1e6, 4)
 
 
+def cpu_model(cpuinfo):
+    """Use processor names only. Hardware and Model can identify the board."""
+    fields = ("model name", "cpu model", "processor", "cpu")
+    names = {key: [] for key in fields}
+    for line in cpuinfo.splitlines():
+        key, _, raw = line.partition(":")
+        key = key.strip().lower()
+        if key not in names:
+            continue
+        value = " ".join(raw.split())
+        # Linux usually uses "processor" for the logical CPU number. Older
+        # ARM kernels can put a descriptive processor string there instead.
+        if (not label(value) or len(value) > 160 or not value.isprintable()
+                or not any(c.isalpha() for c in value)
+                or re.search(r"[:\ufffd]|\b(?:serial|uuid)\b|^0x[0-9a-f]+$", value, re.I)):
+            continue
+        if value not in names[key]:
+            names[key].append(value)
+    for key in fields:
+        if names[key]:
+            model = " + ".join(names[key])
+            return model if len(model) <= 160 else None
+    return None
+
+
 class SystemProvider:
     """Sample /proc at a lower rate. Keep original system timestamp on reuse."""
     def __init__(self):
         self.previous = {}
         self.latest = None
         self.last = None
+        self.model = cpu_model(read("/proc/cpuinfo"))
 
     @staticmethod
     def counters():
@@ -701,6 +727,8 @@ class SystemProvider:
         if self.last is not None and now - self.last < 5:
             return self.latest
         stats = dict.fromkeys("cpu memUsed memTotal swapUsed swapTotal diskUsed diskTotal".split())
+        if self.model:
+            stats["cpuModel"] = self.model
         stats.update(ts=timestamp(), cores=os.cpu_count(),
                      load=number(value_at(read("/proc/loadavg").split(), 0)),
                      uptime=number(value_at(read("/proc/uptime").split(), 0)))
