@@ -38,6 +38,12 @@ try {
     if (e.type() === 'error' && !e.text().includes('404')) faults.push(e.text())
   })
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port + '/__twin')
+  const depth = await page.evaluate(async () => (await import('/tests/twin-depth.mjs')).checkDepth())
+  console.log('Five-card depth checks, reversed opaque surface order', depth)
+  for (const { label, drawn, changed } of depth) {
+    assert.ok(drawn > 50_000, label + ': expected the rendered board')
+    assert.equal(changed, 0, label + ': depth depends on draw order')
+  }
   const result = await page.evaluate(async () => {
     const { engine } = await import('/src/twin/engine.ts')
     const { demoSample, servers } = await import('/src/demo.ts')

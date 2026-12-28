@@ -1,7 +1,7 @@
 import * as T from 'three'
 import type { TwinProps } from '../types'
 import type { buildModel } from './model'
-import type { FrameChange } from './camera'
+import { fitDepth, type FrameChange } from './camera'
 
 type Model = ReturnType<typeof buildModel>
 
@@ -84,8 +84,10 @@ export function transit(
         source.right /= frame.ratio
         source.top /= frame.ratio
         source.bottom /= frame.ratio
-        source.updateProjectionMatrix()
       }
+      // The outgoing rack and incoming board have different world scales.
+      if (source instanceof T.PerspectiveCamera || source instanceof T.OrthographicCamera)
+        fitDepth(source, previous.grid)
       renderer.render(outgoing, source)
       if (weight === 1) return
       renderer.getDrawingBufferSize(size)

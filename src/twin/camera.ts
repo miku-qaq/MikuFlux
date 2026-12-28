@@ -8,6 +8,26 @@ const standard = { az: 0.463, elevation: 0.683 }
 type View = { az: number; elevation: number; distance: number; center: T.Vector3 }
 export type FrameChange = { source: T.Vector3; target: T.Vector3; ratio: number }
 
+// The PCB mask and the memory displays sit only 0.001 above their supports.
+// A fixed 0.05 near plane loses that separation at normal five-card distances.
+// Project a conservative box onto the camera axis, including the soft contact
+// shadow (1.26 × 1.17 of the footprint) and the top of the rack.
+export function fitDepth(
+  cam: T.PerspectiveCamera | T.OrthographicCamera,
+  grid: { width: number; depth: number },
+) {
+  cam.updateMatrixWorld()
+  const m = cam.matrixWorldInverse.elements
+  const center = -m[14] // Depth of the world origin, even after panning.
+  const extent = 0.75 * (Math.abs(m[2]) * grid.width + Math.abs(m[10]) * grid.depth) + 1.25 * Math.abs(m[6])
+  // When zooming over a large board the eye can be inside its footprint.
+  // Even the lowest ray cannot reach the top of the scene before this depth.
+  const above = cam instanceof T.PerspectiveCamera ? (cam.position.y - 1.25) / (1 + half) : 0
+  cam.near = Math.max(0.05, center - extent, above)
+  cam.far = Math.max(cam.near + 1, center + extent)
+  cam.updateProjectionMatrix()
+}
+
 /** Keep every corner inside a safe screen area, including the near-side
  * perspective expansion. Orthographic and perspective modes share the
  * field height at the target so switching projection does not reset zoom. */
@@ -17,8 +37,8 @@ export function rig(
   model: () => ReturnType<typeof buildModel>,
   wake: () => void,
 ) {
-  const perspective = new T.PerspectiveCamera(fov, 1, 0.05, 750)
-  const ortho = new T.OrthographicCamera(-1, 1, 1, -1, 0.05, 750)
+  const perspective = new T.PerspectiveCamera(fov)
+  const ortho = new T.OrthographicCamera()
   const current: View = { ...standard, distance: 24, center: new T.Vector3() }
   const goal: View = { ...standard, distance: 24, center: new T.Vector3() }
   let flight: { from: View; pivot: T.Vector3; elapsed: number; duration: number } | undefined
@@ -140,7 +160,6 @@ export function rig(
     width = Math.max(w, 1)
     height = Math.max(h, 1)
     perspective.aspect = width / height
-    perspective.updateProjectionMatrix()
     change(props().focused ? 'focus' : preset, instant && !flight, true)
   }
   function update(seconds: number, orbit: boolean) {
@@ -188,9 +207,8 @@ export function rig(
       ortho.bottom = -ortho.top
       ortho.right = (ortho.top * width) / height
       ortho.left = -ortho.right
-      ortho.updateProjectionMatrix()
     }
-    cam.updateMatrixWorld()
+    fitDepth(cam, model().grid)
     dirty = false
     return true
   }
