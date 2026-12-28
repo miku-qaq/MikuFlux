@@ -1,0 +1,206 @@
+.step-timeline {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  container-type: size;
+  color: var(--muted);
+  --st-height: 18px minmax(15px, 1.8fr) repeat(3, minmax(12px, 1fr));
+}
+.st-matrix {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 10px;
+}
+.st-labels,
+.st-columns button {
+  display: grid;
+  grid-template-rows: var(--st-height);
+  grid-template-columns: minmax(0, 1fr);
+  justify-content: stretch;
+  align-items: stretch;
+  row-gap: 3px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.st-labels {
+  align-items: center;
+  min-width: 51px;
+}
+.st-labels span:nth-child(3) {
+  color: var(--teal);
+}
+.st-labels span:nth-child(4) {
+  color: var(--blue);
+}
+.st-labels span:nth-child(5) {
+  color: var(--purple);
+}
+.st-steps {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.st-columns {
+  height: 100%;
+  display: flex;
+  gap: 3px;
+  min-width: max-content;
+}
+.st-columns button {
+  flex: 1 0 max-content;
+  min-width: 42px;
+  position: relative;
+  padding: 0 2px 2px;
+  border-radius: 5px;
+  background: var(--hover);
+  font: 11px/1 var(--mono);
+  text-align: center;
+}
+.st-columns button[aria-disabled='true'] {
+  cursor: default;
+}
+.st-columns button[aria-current='step'] {
+  background: var(--active-bg);
+  box-shadow: inset 0 0 0 1px var(--teal);
+}
+.st-columns button:focus-visible,
+.st-columns button[data-hover='true'] {
+  box-shadow: inset 0 0 0 1px var(--secondary);
+  outline: none;
+}
+.st-columns b {
+  font-weight: 550;
+  align-self: center;
+}
+.st-columns button[aria-current='step'] b {
+  color: var(--active-text);
+}
+.st-columns span {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--hover);
+}
+.st-columns .st-metric {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  padding-inline: 10%;
+  background: transparent;
+  justify-content: center;
+}
+.st-metric i {
+  width: 100%;
+  max-width: 60px;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(
+    color-mix(in srgb, var(--teal) 34%, transparent),
+    color-mix(in srgb, var(--teal) 8%, transparent)
+  );
+  border-top: 2px solid var(--teal);
+}
+.st-columns span[data-on='true'] {
+  color: var(--st-color);
+  background: color-mix(in srgb, var(--st-color) 17%, transparent);
+  font-weight: 570;
+}
+.st-columns span:nth-child(3) {
+  --st-color: var(--teal);
+}
+.st-columns span:nth-child(4) {
+  --st-color: var(--blue);
+}
+.st-columns span:nth-child(5) {
+  --st-color: var(--purple);
+}
+.st-info {
+  min-width: 160px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 4px 0 16px;
+  border-left: 1px solid var(--line);
+  font-size: 11px;
+}
+.st-info header,
+.st-info > div,
+.st-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.st-info b {
+  font: 550 12px var(--mono);
+  color: var(--text);
+}
+.st-info button,
+.resume-training {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 10px;
+  gap: 6px;
+  border-radius: 6px;
+  color: var(--active-text);
+  background: var(--active-control);
+  font-size: 12px;
+  font-weight: 550;
+}
+.st-info button:hover:enabled,
+.resume-training:hover {
+  box-shadow: inset 0 0 0 1px var(--teal);
+}
+.st-info button:disabled {
+  background: var(--hover);
+  color: var(--muted);
+}
+.st-note {
+  min-height: 19px;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--dim);
+  justify-content: flex-start;
+}
+.st-note span {
+  margin-left: auto;
+  color: var(--muted);
+}
+@container (max-height:117px) {
+  .st-note {
+    display: none;
+  }
+  .st-info {
+    gap: 4px;
+  }
+}
+@container (max-height:94px) {
+  .step-timeline .st-matrix {
+    --st-height: 14px minmax(9px, 1fr) repeat(3, 12px);
+  }
+  .st-columns button,
+  .st-labels {
+    row-gap: 1px;
+  }
+}
+@container (max-width:740px) {
+  .st-note span {
+    display: none;
+  }
+  .st-info {
+    min-width: 132px;
+    padding-left: 9px;
+  }
+}
+@container (max-width:550px) {
+  .st-info,
+  .st-note {
+    display: none;
+  }
+}

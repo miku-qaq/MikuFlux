@@ -8,8 +8,10 @@ import {
   Play,
   Radio,
   SkipBack,
+  Square,
 } from 'lucide-react'
 import { waveform } from './waveform'
+import StepTimeline, { type StepSelection } from './views/StepTimeline'
 import TrainingActivity from './views/TrainingActivity'
 import { stamp, lookup, fmt, rate, nearestBefore } from './model'
 import { Icon, Select } from './ui'
@@ -35,6 +37,8 @@ type Props = {
   setRange: (value: number) => void
   resize: (v: number) => void
   available: boolean
+  training?: StepSelection
+  resumeTraining?: { label: string; open: () => void }
 }
 export default function Timeline({
   rows,
@@ -55,11 +59,14 @@ export default function Timeline({
   setRange,
   resize,
   available,
+  training,
+  resumeTraining,
 }: Props) {
   const z = lang === 'zh'
   const [hover, setHover] = useState<{ ts: number; index: number }>()
-  const [bands, setBands] = useState(true)
-  const activity = measured && bands && !full
+  const [track, setTrack] = useState<'steps' | 'activity' | 'curves'>('steps')
+  const showSteps = measured && !full && training && track === 'steps'
+  const activity = measured && !full && !showSteps && track !== 'curves'
   const [saving, setSaving] = useState(false)
   const tray = useRef<HTMLDivElement>(null)
   const end = rows.at(-1)?.ts ?? Date.now()
@@ -73,13 +80,13 @@ export default function Timeline({
     [rows, start, last],
   )
   const devices = useMemo(() => {
-    if (activity) return []
+    if (activity || showSteps) return []
     const ids = new Set<number>()
     for (const row of slice) for (const g of row.gpus) ids.add(g.index)
     return Array.from(ids)
       .sort((a, b) => a - b)
       .map((index) => ({ index, lines: waveform(slice, index, start, width) }))
-  }, [slice, start, width, activity])
+  }, [slice, start, width, activity, showSteps])
   const getTs = (event: PointerEvent<HTMLDivElement>) => {
     const b = event.currentTarget.getBoundingClientRect()
     return Math.max(
@@ -106,19 +113,30 @@ export default function Timeline({
       <div className="time-head">
         {measured ? (
           <div className="time-switch">
+            {training && (
+              <button
+                aria-pressed={!!showSteps}
+                onClick={() => {
+                  setTrack('steps')
+                  if (!expanded) toggle()
+                }}
+              >
+                {z ? '训练步' : 'Steps'}
+              </button>
+            )}
             <button
               aria-pressed={activity}
               onClick={() => {
-                setBands(true)
+                setTrack('activity')
                 if (!expanded) toggle()
               }}
             >
               {z ? '训练负载' : 'Activity'}
             </button>
             <button
-              aria-pressed={!activity}
+              aria-pressed={track === 'curves'}
               onClick={() => {
-                setBands(false)
+                setTrack('curves')
                 if (!expanded) toggle()
               }}
             >
@@ -131,28 +149,48 @@ export default function Timeline({
             {z ? '时间线' : 'Timeline'}
           </button>
         )}
-        <div className="playback">
-          <Icon
-            icon={SkipBack}
-            label={z ? '回到起点' : 'Start'}
-            size={13}
-            disabled={!rows.length}
-            onClick={() => seek(slice[0]?.ts ?? rows[0].ts)}
-          />
-          <Icon
-            icon={playing ? Pause : Play}
-            label={playing ? (z ? '暂停回放' : 'Pause playback') : z ? '回放' : 'Play history'}
-            size={14}
-            disabled={!rows.length}
-            onClick={togglePlay}
-          />
-          <Select
-            label={z ? '回放速度' : 'Playback speed'}
-            value={speed}
-            items={[0.25, 0.5, 1, 2, 4].map((v) => [v, v + '×'])}
-            onChange={(v) => setSpeed(+v)}
-          />
-        </div>
+        {showSteps && training && !playing ? (
+          <button
+            className="resume-training st-chain"
+            aria-pressed={training.chaining}
+            title={
+              z
+                ? '从最早可回放的步开始，跳过没有事件的步。每步使用独立采样。'
+                : 'From the earliest replayable step. Skips steps without events. Each step uses a separate sample.'
+            }
+            onClick={training.toggleChain}
+          >
+            {training.chaining ? (
+              <Square size={11} fill="currentColor" />
+            ) : (
+              <Play size={12} fill="currentColor" />
+            )}
+            {training.chaining ? (z ? '结束连播' : 'Stop sequence') : z ? '连续回放' : 'Play steps'}
+          </button>
+        ) : (
+          <div className="playback">
+            <Icon
+              icon={SkipBack}
+              label={z ? '回到起点' : 'Start'}
+              size={13}
+              disabled={!rows.length}
+              onClick={() => seek(slice[0]?.ts ?? rows[0].ts)}
+            />
+            <Icon
+              icon={playing ? Pause : Play}
+              label={playing ? (z ? '暂停回放' : 'Pause playback') : z ? '回放' : 'Play history'}
+              size={14}
+              disabled={!rows.length}
+              onClick={togglePlay}
+            />
+            <Select
+              label={z ? '回放速度' : 'Playback speed'}
+              value={speed}
+              items={[0.25, 0.5, 1, 2, 4].map((v) => [v, v + '×'])}
+              onChange={(v) => setSpeed(+v)}
+            />
+          </div>
+        )}
         <time className="at-time">{stamp(at ?? rows.at(-1)?.ts)}</time>
         <button
           disabled={!rows.length || !available}
@@ -177,6 +215,12 @@ export default function Timeline({
                 : 'Go live'}
         </button>
         <div className="spacer" />
+        {resumeTraining && (
+          <button className="resume-training" title={resumeTraining.label} onClick={resumeTraining.open}>
+            <Play size={12} fill="currentColor" />
+            {z ? '回看训练' : 'Last training'}
+          </button>
+        )}
         {full ? (
           <Select
             items={options}
@@ -184,35 +228,42 @@ export default function Timeline({
             value={range}
             onChange={(v) => setRange(+v)}
           />
+        ) : showSteps && training ? (
+          <span className="period">
+            {training.steps.length}
+            {z ? ' 步' : ' steps'}
+          </span>
         ) : (
           <span className="period">{z ? '60 秒' : '60 s'}</span>
         )}
-        <div className="save-wrap">
-          <Icon
-            icon={Download}
-            label={z ? '导出可见样本' : 'Export visible samples'}
-            onClick={() => setSaving(!saving)}
-            disabled={!slice.length}
-          />
-          {saving && (
-            <>
-              <div className="dismiss" onClick={() => setSaving(false)} />
-              <div className="popup">
-                {(['csv', 'json'] as const).map((f) => (
-                  <button
-                    key={f}
-                    onClick={() => {
-                      exportSamples(slice, f)
-                      setSaving(false)
-                    }}
-                  >
-                    {f.toUpperCase()}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
+        {!showSteps && (
+          <div className="save-wrap">
+            <Icon
+              icon={Download}
+              label={z ? '导出可见样本' : 'Export visible samples'}
+              onClick={() => setSaving(!saving)}
+              disabled={!slice.length}
+            />
+            {saving && (
+              <>
+                <div className="dismiss" onClick={() => setSaving(false)} />
+                <div className="popup">
+                  {(['csv', 'json'] as const).map((f) => (
+                    <button
+                      key={f}
+                      onClick={() => {
+                        exportSamples(slice, f)
+                        setSaving(false)
+                      }}
+                    >
+                      {f.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
         {!full && (
           <Icon
             icon={expanded ? ChevronDown : ChevronUp}
@@ -223,7 +274,9 @@ export default function Timeline({
       </div>
       {expanded && (
         <>
-          {activity && rows.length ? (
+          {showSteps && training ? (
+            <StepTimeline key={training.key} index={training} z={z} />
+          ) : activity && rows.length ? (
             <TrainingActivity {...{ rows, at, selected, lang, select, seek, available }} />
           ) : devices.length ? (
             <div className="tracks">

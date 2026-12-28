@@ -5,11 +5,14 @@ import { disposeGraph, environment } from './geometry'
 import { buildPackage, gpuPackage, packageVariant } from './package'
 import { type Surface, studio } from './palette'
 import { jobLayers, jobResolution, processSM, recordedEvent, type LayerTrail } from './jobLayers'
+import { flowCue, jobFlow } from './jobFlow'
 
 export interface JobFrame extends RenderSettings {
   gpu: GPU
   job: Observation
   entry?: NonNullable<Observation['events']>[number]
+  logIndex?: number
+  logAnimate?: boolean
   trail?: LayerTrail
   theme: Surface
 }
@@ -41,6 +44,9 @@ export function jobStage(
     dpr = 0
   const stack = jobLayers()
   stack.configure(current.job.layers)
+  const flow = jobFlow(stack)
+  let cue = flowCue(current.job, current.entry, current.logIndex)
+  let pulseStart: number | undefined
   const elevation = () => 0.525 - 0.112 * Math.min(1, (stack.count - 1) / 8)
   camera.position.setFromSphericalCoords(12, Math.PI / 2 - elevation(), startAngle)
   const orbit = new OrbitControls(camera, canvas)
@@ -79,7 +85,7 @@ export function jobStage(
   bounce.position.set(-5, 1, 5)
   let variant = packageVariant(current.gpu)
   let chip = gpuPackage(buildPackage(variant), current.gpu.index)
-  scene.add(chip.root, stack.group, key, rim, hemi, fill, bounce)
+  scene.add(chip.root, stack.group, flow.group, key, rim, hemi, fill, bounce)
 
   let raf = 0,
     disposed = false,
@@ -194,6 +200,12 @@ export function jobStage(
       current.trail,
     )
     stack.turn(a)
+    flow.configure(
+      card || spread > 0 || selected >= 0 ? undefined : cue,
+      a,
+      current.theme === 'light',
+      current.glow,
+    )
     const x = Math.abs(Math.sin(a)),
       z = Math.abs(Math.cos(a))
     const bottom = -Math.cos(b) * (x * 1.775 + z * 1.48)
@@ -308,6 +320,13 @@ export function jobStage(
       const dt = moving && last ? Math.max(0, Math.min(0.075, (now - last) / 1000)) : 0
       last = moving ? now : 0
       if (dirty) frame()
+      // One pass per live mark; keep the phase continuous across accelerated
+      // replay. Log playback alone never advances SM, package or camera clocks.
+      if (!flow.group.visible || reduced || !(animate || current.logAnimate)) pulseStart = undefined
+      else if (current.logAnimate) pulseStart ??= now
+      const phase = pulseStart == null ? 0 : Math.max(0, (now - pulseStart) / 780)
+      if (!current.logAnimate && phase >= 1) pulseStart = undefined
+      flow.update(pulseStart == null ? 0 : phase % 1)
       if ((gpu.util ?? 0) > 0) time += dt
       chip.update(
         gpu,
@@ -325,7 +344,11 @@ export function jobStage(
       const overview = selected < 0 && mode !== 'card'
       stack.update(sm, theme === 'light', dt, overview, current, event?.stage)
       renderer.render(scene, camera)
-      if (moving && (flight || spread !== target || (overview && (sm ?? 0) > 0) || deviceActive)) schedule()
+      if (
+        pulseStart != null ||
+        (moving && (flight || spread !== target || (overview && (sm ?? 0) > 0) || deviceActive))
+      )
+        schedule()
     } catch (e) {
       stalled = true
       console.error('Job scene unavailable', e)
@@ -336,6 +359,19 @@ export function jobStage(
     const old = current
     current = next
     event = recordedEvent(next.job, next.entry)
+    const nextCue = flowCue(next.job, next.entry, next.logIndex)
+    if (!nextCue || next.reduced || !(next.logAnimate || next.animate)) pulseStart = undefined
+    else if (
+      !next.logAnimate &&
+      (!cue ||
+        old.job.started !== next.job.started ||
+        (old.entry?.step ?? old.job.step) !== (next.entry?.step ?? next.job.step) ||
+        (old.entry?.activeLayer ?? old.job.activeLayer) !==
+          (next.entry?.activeLayer ?? next.job.activeLayer) ||
+        cue.stage !== nextCue.stage)
+    )
+      pulseStart = performance.now()
+    cue = nextCue
     if (old.quality !== next.quality) {
       dpr = 0
       resize()
@@ -462,6 +498,7 @@ export function jobStage(
     disposeGraph(chip.root)
     stack.release()
     disposeGraph(stack.group)
+    disposeGraph(flow.group)
     key.shadow.dispose()
     sky.dispose()
     renderer.dispose()

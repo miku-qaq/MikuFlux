@@ -75,8 +75,8 @@ export default function JobScene({ task, history, sample, seek, destination, ...
   }, [layers, job.started])
   const detail = recorded
     ? z
-      ? '描边标出所示日志记录所在的层组，层号从 1 起算。金色表示手动选中。下方封装为整卡采样。'
-      : 'The rim marks the selected log entry’s layer group, numbered from 1. Gold marks your selection. The package shows device metrics.'
+      ? '描边标出所示日志记录所在的层组，层号从 1 起算。箭头连接同一步内连续记录的相邻层。紫色环表示优化器更新，金色为手动选中。下方封装为整卡采样。'
+      : 'The rim marks the selected log entry’s layer group, numbered from 1. Arrows connect consecutive layers in a step. Violet marks an optimizer update. Gold marks your selection. The package shows device metrics.'
     : gpu.vendor === 'Ascend'
       ? z
         ? '上方是静态进程示意，下方封装表示整卡负载。'
@@ -117,6 +117,7 @@ export default function JobScene({ task, history, sample, seek, destination, ...
     theme,
     lang,
     props.animate,
+    props.logAnimate,
     props.reduced,
     props.quality,
     props.glow,

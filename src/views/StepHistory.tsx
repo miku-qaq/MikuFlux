@@ -5,16 +5,18 @@ import { nearestStep, scalePrecision, shortMetric, stepCurve, type StepCurve } f
 import './step-history.css'
 
 interface Props {
+  viewing?: number
   observation: Observation
   lang: Lang
 }
 
-export default function StepHistory({ observation, lang }: Props) {
+export default function StepHistory({ observation, lang, viewing }: Props) {
   const curve = useMemo(() => stepCurve(observation), [observation])
   return curve ? (
     <Chart
       key={JSON.stringify([observation.started, observation.rank, observation.runId])}
       latest={curve}
+      viewing={viewing}
       z={lang === 'zh'}
     />
   ) : null
@@ -26,7 +28,7 @@ interface Inspection {
   keyboard: boolean
 }
 
-function Chart({ latest, z }: { latest: StepCurve; z: boolean }) {
+function Chart({ latest, z, viewing }: { latest: StepCurve; z: boolean; viewing?: number }) {
   // A single log poll can replace every point. Hold the whole batch while
   // examining it, but never keep an inspection across a step reset.
   const [held, inspect] = useState<Inspection>()
@@ -37,7 +39,8 @@ function Chart({ latest, z }: { latest: StepCurve; z: boolean }) {
   }, [latest.last])
   const curve = held?.curve ?? latest
   const { points, path, first, last, hi, lo, start, end, delta } = curve
-  const index = held?.index ?? points.length - 1
+  const focused = viewing == null ? -1 : points.findIndex((p) => p.step === viewing)
+  const index = held?.index ?? (focused < 0 ? points.length - 1 : focused)
   const point = points[index]
   const digits = scalePrecision(lo, hi)
   const label = z ? '按训练步查看 Loss' : 'Inspect loss by training step'

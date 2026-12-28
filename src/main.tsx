@@ -36,6 +36,9 @@ const Processes = lazy(() => import('./views/Processes'))
 const Trace = lazy(() => import('./views/TraceWorkspace'))
 const params = new URLSearchParams(location.search)
 import Sidebar, { nav, type Page } from './Sidebar'
+import type { ReviewRequest } from './views/StepTimeline'
+import { recentTraining } from './views/trainingReview'
+import { replaySteps, type ReplayStep } from './views/stepReplay'
 import { jobsAt, previewStart, priority, type Job } from './views/jobs'
 const JobTwin = lazy(() => import('./views/JobTwin'))
 import SceneTools from './SceneTools'
@@ -63,6 +66,8 @@ function App() {
   // Auto-open an identified workload once. User selections are pinned to a
   // specific PID lifetime and device, even when another PID becomes busier.
   const [jobMode, setJobMode] = useState<string>('auto')
+  const [review, setReview] = useState<ReviewRequest & { steps: ReplayStep[] }>()
+  const [shownStep, setShownStep] = useState<number>()
   const [selected, setSelected] = useState<number | null>(0)
   const [focused, setFocused] = useState(false)
   const [link, setLink] = useState<Link>()
@@ -149,6 +154,7 @@ function App() {
   const inJob =
     !demo && !cluster && jobFrame && page === 'twin' && jobMode !== 'board' && (jobMode !== 'auto' || !!job)
   function showJob(next: Job) {
+    setReview(undefined)
     autoSelect.current = null
     setSelected(next.gpu.index)
     setLink(undefined)
@@ -229,6 +235,7 @@ function App() {
     if (delta.interval && !archiveEnd) seek(null)
   }
   function seek(t: number | null) {
+    setReview(undefined)
     pendingPlay.current = false
     if (t == null && clip) {
       setClip(undefined)
@@ -252,6 +259,7 @@ function App() {
     }
   }
   function select(id: number | null, focus = false) {
+    setReview(undefined)
     setJobMode('board')
     autoSelect.current = null
     setSelected(id)
@@ -281,6 +289,7 @@ function App() {
     setRange(300)
   }
   function navigate(next: Page) {
+    if (next !== 'twin') setReview((prev) => prev && { ...prev, mode: 'manual' })
     opening.current = false
     if (small) collapse(true)
     if (!name && ['gpu', 'process', 'timeline'].includes(next) && hosts.length)
@@ -312,6 +321,7 @@ function App() {
     else document.exitFullscreen()
   }
   function play() {
+    setReview(undefined)
     replayLatest.current = false
     if (playing) {
       setPlaying(false)
@@ -433,6 +443,68 @@ function App() {
     () => (cutoff === rows.length ? rows : rows.slice(0, cutoff)),
     [rows, cutoff],
   )
+  // Keep the step list the user has already seen while jumping between its
+  // samples. General hardware seeking always rebuilds the list at the cursor.
+  const held = review && review.key === job?.key && review.ts === sample?.ts ? review : undefined
+  const trainSteps = useMemo(() => {
+    if (
+      !inJob ||
+      !sample ||
+      !job ||
+      job.observation.scope !== 'owner' ||
+      (job.observation.step == null && !held)
+    )
+      return []
+    if (held) return held.steps.filter((row) => rows[nearestBefore(rows, row.ts)]?.ts === row.ts)
+    return replaySteps(displayHistory, sample, job)
+  }, [inJob, sample, job, held, rows, displayHistory])
+  const resume = useMemo(() => {
+    if (!isTwin || demo || cluster || job || playing || !name) return
+    return recentTraining(
+      displayHistory,
+      name,
+      jobMode !== 'auto' && jobMode !== 'board' ? jobMode : undefined,
+    )
+  }, [isTwin, demo, cluster, job, playing, name, displayHistory, jobMode])
+  function reviewStep(row: ReplayStep, mode: ReviewRequest['mode'] = 'single') {
+    if (!job || !row.events) return
+    const frame = rows[nearestBefore(rows, row.ts)]
+    if (frame?.ts !== row.ts || !jobsAt(frame).some((j) => j.key === job.key)) return
+    seek(row.ts)
+    setReview({ key: job.key, ts: row.ts, step: row.step, steps: trainSteps, mode })
+  }
+  function endChain(mode: 'halt' | 'manual') {
+    setReview((prev) => (prev?.mode === 'chain' ? { ...prev, mode } : prev))
+  }
+  function advanceChain() {
+    if (held?.mode !== 'chain') return
+    const next = trainSteps.find((row) => row.step > held.step && row.events)
+    if (next) reviewStep(next, 'chain')
+    else endChain('manual')
+  }
+  const stepSelection =
+    job && trainSteps.length && trainSteps.some((row) => row.events)
+      ? {
+          key: job.key,
+          steps: trainSteps,
+          current: shownStep ?? job.observation.step,
+          play: reviewStep,
+          chaining: held?.mode === 'chain',
+          toggleChain: () => {
+            if (held?.mode === 'chain') endChain('halt')
+            else {
+              const first = trainSteps.find((row) => row.events)
+              if (first) reviewStep(first, 'chain')
+            }
+          },
+        }
+      : undefined
+  function openLastTraining() {
+    if (!resume) return
+    showJob(resume.job)
+    seek(resume.ts)
+    expand(true)
+  }
   const view: ViewProps = {
     sample,
     history: displayHistory,
@@ -763,6 +835,17 @@ function App() {
                           {inJob && jobFrame ? (
                             <JobTwin
                               sample={jobFrame}
+                              live={live}
+                              motion={visible && cfg.animate && !cfg.reduced}
+                              request={held}
+                              onNext={advanceChain}
+                              endChain={() => endChain('manual')}
+                              onStep={setShownStep}
+                              resume={
+                                !job && resume
+                                  ? { step: resume.step, ts: resume.ts, open: openLastTraining }
+                                  : undefined
+                              }
                               gap={!sample}
                               history={view.history}
                               jobs={jobs}
@@ -787,7 +870,10 @@ function App() {
                               animate={visible && cfg.animate && (live || playing)}
                               reduced={cfg.reduced}
                               choose={showJob}
-                              board={() => setJobMode('board')}
+                              board={() => {
+                                setReview(undefined)
+                                setJobMode('board')
+                              }}
                               trace={() => navigate('trace')}
                               seek={seek}
                             />
@@ -894,7 +980,26 @@ function App() {
                                   : undefined
                             }
                           >
-                            <Timeline {...timeProps} measured={!demo} />
+                            <Timeline
+                              {...timeProps}
+                              measured={!demo}
+                              training={stepSelection}
+                              resumeTraining={
+                                resume && !inJob
+                                  ? {
+                                      label: [
+                                        resume.job.observation.family,
+                                        'PID ' + resume.job.process.pid,
+                                        'Step ' + resume.step,
+                                        stamp(resume.ts),
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · '),
+                                      open: openLastTraining,
+                                    }
+                                  : undefined
+                              }
+                            />
                           </div>
                         )}
                       </>

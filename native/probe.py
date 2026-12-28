@@ -493,7 +493,7 @@ class Observations:
         self.stopping = threading.Event()
         self.hints = self.pmon = None
         self.previous, self.cache = {}, {}
-        self.offset = self.retry = self.next_hint = 0
+        self.offset = self.retry = self.next_hint = self.next_log = 0
         try:
             self.hz = os.sysconf("SC_CLK_TCK")
         except (OSError, ValueError):
@@ -529,18 +529,33 @@ class Observations:
         for key, (_, values) in self.cache.items():
             for item in owners[key]:
                 item.update(values)
-        if owners and self.hints is None and now >= self.next_hint:
-            keys = sorted(owners)
+        if owners and self.hints is None:
+            # A bounded log tail can roll over in five seconds. Only revisit
+            # verified training files between regular batches. Count distinct
+            # owner PIDs, not GPU rows; a second, unrelated PID stays slow.
+            logs = []
+            if len(owners) <= 2:
+                logs = [k for k, (_, v) in self.cache.items()
+                        if v.get("output") == "file" and v.get("stepScope") != "mismatch"
+                        and ("step" in v or v.get("layers"))]
+            regular = now >= self.next_hint
+            if not regular and not logs:
+                return
+            if logs and self.next_hint and now < self.next_log:
+                return
+            keys = sorted(owners if regular else logs)
             offset = self.offset % len(keys)
             batch = (keys[offset:] + keys[:offset])[:self.MAX_OWNERS]
             self.offset = (offset + len(batch)) % len(keys)
-            self.next_hint = now + self.HINT_PERIOD
+            if regular:
+                self.next_hint = now + self.HINT_PERIOD
+            self.next_log = now + 2
             try:
                 cursors = {key: self.cache[key][1].cursor for key in batch
                            if key in self.cache and isinstance(self.cache[key][1], LogReading)}
                 self.hints = ObservationTask(batch, self.owner_batch, batch, cursors)
             except (OSError, RuntimeError):
-                self.next_hint = now + 60
+                self.next_log = self.next_hint = now + 60
 
     def driver_activity(self, active):
         """Attach only samples taken between sightings of the same PID incarnation.

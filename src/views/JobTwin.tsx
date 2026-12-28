@@ -1,5 +1,16 @@
-import { useMemo } from 'react'
-import { Activity, ArrowLeft, Blocks, Cpu, ListFilter, Terminal, Waypoints, Info } from 'lucide-react'
+import { useMemo, useLayoutEffect, useRef } from 'react'
+import {
+  Play,
+  Radio,
+  Activity,
+  ArrowLeft,
+  Blocks,
+  Cpu,
+  ListFilter,
+  Terminal,
+  Waypoints,
+  Info,
+} from 'lucide-react'
 import { cpuLabel, modelName } from '../deviceNames'
 import { fmt, stamp } from '../model'
 import { Select } from '../ui'
@@ -8,12 +19,24 @@ import { useTheme } from '../theme'
 import JobGroup from './JobGroup.tsx'
 import { destination, groupAt, type Group } from './jobGroup.ts'
 import StepHistory from './StepHistory.tsx'
+import { verifiedProgress } from './stepReplay'
+import type { ReviewRequest } from './StepTimeline'
+import { entryTitle } from './jobLog'
+import { stepCurve } from './stepHistoryData'
+import { useFollowLog } from './useFollowLog'
 import JobLogPlayer, { useLogPlayer } from './JobLogPlayer'
 import JobScene from '../twin/JobScene'
 import { recentJob, stepRate, type Job, type Point } from './jobs'
 import './job-twin.css'
 
 interface Props {
+  live?: boolean
+  motion?: boolean
+  request?: ReviewRequest
+  onNext?: () => void
+  endChain?: () => void
+  onStep?: (n?: number) => void
+  resume?: { step: number; ts: number; open: () => void }
   gap: boolean
   sample: Sample
   history: Sample[]
@@ -227,6 +250,7 @@ function Details({
   z,
   hints,
   group,
+  viewing,
   onJump,
   lang,
 }: {
@@ -236,6 +260,7 @@ function Details({
   choose: Props['choose']
   history: Sample[]
   group?: Group
+  viewing?: number
   onJump: Props['onJump']
   lang: Lang
   seek: Props['seek']
@@ -316,7 +341,7 @@ function Details({
         <section className="jt-log">
           <div className="jt-row">
             <strong>
-              Step {o.step}
+              {viewing != null && viewing !== o.step && (z ? '采样末步 · ' : 'Sample tail · ')}Step {o.step}
               {o.total != null && ' / ' + o.total}
             </strong>
             <span>
@@ -339,7 +364,7 @@ function Details({
             unit=""
             color="var(--teal)"
           />
-          <StepHistory key={job.key} observation={o} lang={lang} />
+          <StepHistory key={job.key} observation={o} lang={lang} viewing={viewing} />
           {(previous || rate != null) && (
             <div className="jt-step-nav">
               {previous && (
@@ -483,6 +508,13 @@ function Details({
 }
 
 export default function JobTwin({
+  live = false,
+  motion = true,
+  resume,
+  request,
+  onNext,
+  endChain,
+  onStep,
   gap,
   sample,
   history,
@@ -510,6 +542,54 @@ export default function JobTwin({
   }
   const scope = job?.observation
   const log = useLogPlayer(gap ? undefined : job)
+  const follow = useFollowLog(job, log, live && motion && !gap)
+  const wasLive = useRef(live)
+  useLayoutEffect(() => {
+    if (live && !wasLive.current) log?.move(log.last)
+    wasLive.current = live
+  }, [live])
+  const viewing = log?.current.step
+  const loss = useMemo(() => {
+    if (!scope || viewing == null) return
+    if (viewing === scope.step) return scope.loss
+    return stepCurve(scope)?.points.find((p) => p.step === viewing)?.loss
+  }, [scope, viewing])
+  useLayoutEffect(() => {
+    onStep?.(log?.current.step)
+  }, [log?.current.step, onStep, job?.key])
+  // A step selection is tied to the exact hardware sample that supplied the
+  // log entries. It may replay a preceding step inside that sample's tail.
+  useLayoutEffect(() => {
+    if (!request || request.ts !== sample.ts || request.key !== job?.key || !log) return
+    if (request.mode === 'halt') log.move(log.i)
+    else if (request.mode !== 'manual') log.playStep(request.step)
+  }, [request])
+  // Dwell on the final event (including one-entry steps) before moving
+  // the hardware cursor. A manual seek cancels the sequence immediately.
+  const advance = useRef(onNext)
+  useLayoutEffect(() => {
+    advance.current = onNext
+  })
+  const atEnd = log && !log.playing && log.steps.find((s) => s.step === viewing)?.last === log.i
+  useLayoutEffect(() => {
+    if (request?.mode !== 'chain' || !atEnd || request.step !== viewing || !log || document.hidden) return
+    const timer = window.setTimeout(() => {
+      if (!document.hidden) advance.current?.()
+    }, 950 / log.speed)
+    return () => window.clearTimeout(timer)
+  }, [request, atEnd, viewing, log?.batch, log?.speed])
+  useLayoutEffect(() => {
+    if (request?.mode !== 'chain') return
+    const stop = () => {
+      if (document.hidden) endChain?.()
+    }
+    document.addEventListener('visibilitychange', stop)
+    return () => document.removeEventListener('visibilitychange', stop)
+  }, [request, endChain])
+  function inspectStep(step: number) {
+    if (!request) seek(sample.ts)
+    log?.playStep(step)
+  }
   const group = useMemo(
     () => (!gap && job ? groupAt(sample, job, peers) : undefined),
     [sample, gap, job, peers],
@@ -538,6 +618,63 @@ export default function JobTwin({
           >
             <ListFilter size={14} />
           </Select>
+        )}
+        {log && scope && (
+          <div className="jt-now" data-phase={log.current.phase ?? 'route'}>
+            <span>
+              {follow.running
+                ? z
+                  ? '新日志'
+                  : 'Incoming'
+                : log.playing || log.i !== log.last
+                  ? z
+                    ? '回放'
+                    : 'Replay'
+                  : z
+                    ? '日志'
+                    : 'Log'}
+            </span>
+            <b>{entryTitle(log.current, scope.rank, z)}</b>
+            {loss != null && (
+              <span className="jt-now-loss">
+                Loss <b>{pretty(loss)}</b>
+              </span>
+            )}
+          </div>
+        )}
+        {!log && !gap && scope && verifiedProgress(scope, sample.remoteTs) && (
+          <div className="jt-now" data-phase={scope.phase ?? 'scalar'}>
+            <span>{z ? '日志' : 'Log'}</span>
+            <b>
+              {scope.phase
+                ? entryTitle(
+                    { step: scope.step, phase: scope.phase, activeLayer: scope.activeLayer },
+                    scope.rank,
+                    z,
+                  )
+                : 'Step ' + scope.step}
+            </b>
+            {scope.loss != null && (
+              <span className="jt-now-loss">
+                Loss <b>{pretty(scope.loss)}</b>
+              </span>
+            )}
+          </div>
+        )}
+        {log && live && motion && (
+          <button
+            className="jt-follow"
+            aria-pressed={follow.enabled}
+            title={
+              z
+                ? '按写入顺序播放新记录。仅作日志回放，间距与实际耗时无关。'
+                : 'Replay new log entries in order. Spacing does not indicate duration.'
+            }
+            onClick={follow.toggle}
+          >
+            <Radio size={14} />
+            {z ? '跟随日志' : 'Follow log'}
+          </button>
         )}
         <button onClick={trace} className="jt-trace">
           <Waypoints size={14} />
@@ -573,11 +710,22 @@ export default function JobTwin({
                 lang={lang}
                 theme={theme}
                 animate={animate && !gap}
+                logAnimate={motion && !gap && (!!log?.playing || follow.running)}
                 reduced={reduced}
                 {...{ quality, glow, shadows }}
               />
             </div>
-            {log && <JobLogPlayer log={log} z={z} />}
+            {log && (
+              <JobLogPlayer
+                log={log}
+                z={z}
+                onInteract={(scrub) => {
+                  if (live) follow.stop()
+                  if (scrub && request?.mode === 'chain') endChain?.()
+                }}
+                onPlayStep={inspectStep}
+              />
+            )}
             <div className="jt-caption">
               <Cpu size={14} />
               <strong title={job.gpu.name}>{modelName(job.gpu.name) || device(job)}</strong>
@@ -610,7 +758,9 @@ export default function JobTwin({
               </span>
             </aside>
           ) : (
-            <Details {...{ sample, history, jobs, job, choose, z, seek, hints, group, onJump, lang }} />
+            <Details
+              {...{ sample, history, jobs, job, choose, z, seek, hints, group, onJump, lang, viewing }}
+            />
           )}
         </div>
       ) : (
@@ -619,6 +769,12 @@ export default function JobTwin({
           {z
             ? '当前采样没有这个进程。可切换任务、查看整机或回到之前的时间。'
             : 'Process absent at this sample. Choose a job, open the host or seek back.'}
+          {resume && (
+            <button className="resume-training" onClick={resume.open}>
+              <Play size={13} fill="currentColor" />
+              {z ? '回看训练' : 'Last training'} · Step {resume.step} · {stamp(resume.ts)}
+            </button>
+          )}
         </div>
       )}
     </div>

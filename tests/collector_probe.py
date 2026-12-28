@@ -948,6 +948,57 @@ class ObservationTests(unittest.TestCase):
                 self.obs.annotate(rows, [self.GPU])
             self.assertFalse(any("layers" in r["observation"] for r in rows))
 
+    def test_small_training_log_cadence_is_per_owner_and_starts_at_first_read(self):
+        first, second = (42, 111), (45, 222)
+        owners = {first: [{}, {}], second: [{}]}
+        reading = probe.LogReading(output="file", layers=8)
+        reading.cursor = {1: ("log",)}
+        calls = []
+
+        def submit(keys, target, batch, cursors):
+            calls.append((now, keys, cursors))
+            values = {first: reading, second: {"output": "pipe", "layers": 8}}
+            return Record(keys=set(keys), thread=Record(is_alive=lambda: False),
+                          done=now + 0.02, result=values)
+
+        with patch.object(probe, "ObservationTask", side_effect=submit):
+            for now in (10, 11, 11.99, 12, 13, 14, 15, 16):
+                self.obs.private(owners, now)
+        # Count the two GPU rows of one PID once. Recheck only the file
+        # between regular batches, retaining the existing continuity cursor.
+        self.assertEqual([(t, keys) for t, keys, _ in calls],
+                         [(10, [first, second]), (12, [first]), (14, [first]), (16, [first, second])])
+        self.assertEqual(calls[1][2], {first: reading.cursor})
+        self.assertEqual(owners[first], [dict(reading), dict(reading)])
+        self.assertEqual(owners[second][0]["output"], "pipe")
+
+    def test_log_cadence_keeps_regular_limits_and_backoff(self):
+        for n, values, early in [
+                (1, dict(output="file", step=0), True),
+                (2, dict(output="file", step=1), True),
+                (1, dict(output="file"), False),
+                (1, dict(output="tty", layers=8), False),
+                (1, dict(output="file", step=4, layers=8, stepScope="mismatch"), False),
+                (3, dict(output="file", step=1), False),
+                (10, dict(output="file", step=1), False)]:
+            with self.subTest(n=n, values=values):
+                obs = probe.Observations(False)
+                owners = {(pid, 111): [{}] for pid in range(1, n + 1)}
+                with patch.object(probe, "owner_observation", return_value=values), \
+                     patch.object(probe.time, "monotonic", return_value=10):
+                    obs.private(owners, 10)
+                    obs.hints.thread.join(1)
+                with patch.object(probe, "ObservationTask", side_effect=RuntimeError) as worker:
+                    obs.private(owners, 12)
+                    self.assertEqual(worker.call_count, int(early))
+                    obs.private(owners, 15)
+                    obs.private(owners, 21)
+                    self.assertEqual(worker.call_count, 1)
+                    batch = worker.call_args.args[0]
+                    self.assertEqual(len(batch), min(n, 8))
+                    if n == 10:
+                        self.assertEqual(batch[:2], [(9, 111), (10, 111)])
+
     def test_uid_and_pid_verified_before_private_data(self):
         other = self.uid + 1
         for folder_owner, uids, start in [(other,[self.uid]*4,111),(self.uid,[self.uid]*3+[other],111),

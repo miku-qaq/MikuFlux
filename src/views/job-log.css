@@ -1,10 +1,11 @@
 .jlp {
   container-type: inline-size;
+  position: relative;
   font-size: 11px;
   color: var(--muted);
   border-top: 1px solid var(--line);
   background: var(--panel);
-  padding: 9px 15px 7px;
+  padding: 6px 15px;
   flex: none;
   --record: var(--teal);
 }
@@ -33,9 +34,9 @@
   align-items: center;
 }
 .jlp header {
-  gap: 13px;
+  gap: 10px;
   white-space: nowrap;
-  padding: 0 2px;
+  min-height: 24px;
 }
 .jlp-label {
   gap: 5px;
@@ -45,20 +46,48 @@
   color: var(--teal);
 }
 .jlp strong,
+.jlp .pick,
 .jlp output {
   font: 550 11px var(--mono);
   color: var(--text);
 }
+.jlp .pick {
+  padding: 0 5px;
+  gap: 3px;
+  height: 24px;
+  background: var(--raised);
+}
+.jlp .pick:hover {
+  background: var(--hover);
+}
+.jlp .jlp-speed {
+  justify-content: center;
+  flex: 0 0 55px;
+}
+.jlp .jlp-step,
+.jlp strong {
+  max-width: 42%;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .jlp output {
-  margin-left: auto;
+  min-width: 7ch;
+  text-align: right;
+  white-space: nowrap;
   color: var(--secondary);
 }
 .jlp-entry {
+  flex: 1;
   font-variant-numeric: tabular-nums;
   gap: 6px;
   color: var(--secondary);
   overflow: hidden;
   min-width: 0;
+}
+.jlp-entry span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .jlp-entry b,
 .jlp-entry svg {
@@ -68,9 +97,6 @@
 .jlp small {
   margin-left: auto;
   font-size: 10.5px;
-}
-.jlp small + output {
-  margin-left: 0;
 }
 .jlp-body {
   gap: 10px;
@@ -98,6 +124,23 @@
 .jlp button.jlp-play {
   background: var(--active-bg);
   color: var(--active-text);
+}
+.jlp button.jlp-play-step {
+  display: flex;
+  width: auto;
+  gap: 5px;
+  padding: 0 9px;
+  color: var(--active-text);
+  background: var(--active-control);
+  font-weight: 550;
+}
+.jlp button.jlp-play-step[aria-pressed='true'] {
+  color: var(--panel);
+  background: var(--teal);
+}
+.jlp button.jlp-play-step:enabled:hover {
+  background: color-mix(in srgb, var(--teal) 22%, var(--panel));
+  color: var(--text);
 }
 .jlp-strip {
   flex: 1;
@@ -128,6 +171,9 @@
 .jlp-strip [data-new='true'] {
   margin-left: min(4px, 0.42cqw);
 }
+.jlp-strip [data-selected-step='false']:not(:hover) {
+  opacity: 0.6;
+}
 .jlp-strip span:hover i {
   background: color-mix(in srgb, var(--record) 67%, var(--panel));
 }
@@ -155,14 +201,10 @@
   .jlp small {
     display: none;
   }
-  .jlp small + output {
-    margin-left: auto;
-  }
 }
-@container (max-width:450px) {
+@container (max-width:530px) {
   .jlp-label {
-    font-size: 0;
-    gap: 0;
+    display: none;
   }
   .jlp-entry {
     gap: 4px;
@@ -174,7 +216,40 @@
     margin-left: 0;
   }
 }
+@container (max-width:410px) {
+  .jlp header {
+    gap: 5px;
+  }
+  .jlp .jlp-step,
+  .jlp strong {
+    max-width: 29%;
+  }
+  .jlp button.jlp-play-step {
+    padding: 0 5px;
+  }
+  .jlp .jlp-play-step svg {
+    display: none;
+  }
+}
 
+@container (max-width:371px) {
+  .jlp .jlp-speed {
+    position: absolute;
+    bottom: 7px;
+    right: 15px;
+    width: 55px;
+  }
+  .jlp .jlp-step,
+  .jlp strong {
+    max-width: 40%;
+  }
+  .jlp-body {
+    padding-right: 61px;
+  }
+  .jlp output {
+    display: none;
+  }
+}
 @container tick (min-width:59px) {
   .jlp-strip span i,
   .jlp-strip span[data-active='true'] i {

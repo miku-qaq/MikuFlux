@@ -1,14 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useState, type PointerEvent } from 'react'
 import { ArrowRight, ChevronLeft, ChevronRight, ListOrdered, Pause, Play, SkipForward } from 'lucide-react'
+import { Select } from '../ui'
 import type { Job } from './jobs.ts'
 import { entryBadge, entryTitle, logBatch, logEntries, phaseTitle } from './jobLog.ts'
+import { advanceLog, startStep, stepRanges, type LogCursor } from './logPlayback.ts'
 import './job-log.css'
 
-interface Cursor {
-  batch: string
-  i: number
-  playing: boolean
-}
+const speeds = [0.5, 1, 2, 4].map((n) => [n, n + '×'] as const)
 
 // An inspection is local to the log. GPU/SM readings continue to belong to
 // the selected hardware sample. Replace the cursor when that batch changes.
@@ -19,9 +17,10 @@ export function useLogPlayer(job?: Job) {
     const entries = logEntries(o)
     if (!entries) return
     const batch = logBatch(job.key, o, entries)
-    return { entries, batch, rank: o.rank }
+    return { entries, batch, rank: o.rank, steps: stepRanges(entries) }
   }, [job?.key, job?.observation])
-  const [cursor, set] = useState<Cursor>()
+  const [cursor, set] = useState<LogCursor>()
+  const [speed, setSpeed] = useState(1)
   const batch = data?.batch
   const last = (data?.entries.length ?? 0) - 1
   const selected = cursor && cursor.batch === batch ? cursor : undefined
@@ -31,36 +30,74 @@ export function useLogPlayer(job?: Job) {
     set(undefined)
   }, [batch])
   useEffect(() => {
-    if (!playing || !batch) return
+    if (!selected?.playing) return
     const timer = window.setTimeout(() => {
-      set((c) =>
-        c?.batch === batch && c.playing && c.i === i ? { batch, i: i + 1, playing: i + 1 < last } : c,
-      )
-    }, 950)
+      set((c) => (c === selected ? advanceLog(selected, last) : c))
+    }, 950 / speed)
     const hide = () => {
-      if (document.hidden) set((c) => c && { ...c, playing: false })
+      if (document.hidden) set((c) => (c?.playing ? { ...c, playing: false } : c))
     }
     document.addEventListener('visibilitychange', hide)
     return () => {
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', hide)
     }
-  }, [batch, i, playing, last])
+  }, [selected, last, speed])
   if (!data) return
   function move(next: number, play = false) {
     if (!batch) return
     const position = Math.min(last, Math.max(0, next))
     set(position === last ? undefined : { batch, i: position, playing: play })
   }
-  const toggle = () => move(i === last ? 0 : i, !playing)
-  return { ...data, i, last, playing, move, toggle, current: data.entries[i] }
+  const current = data.entries[i]
+  const inStep = selected?.through != null
+  const playingStep = playing && inStep ? current.step : undefined
+  const toggle = () => {
+    if (selected && i < last) set({ ...selected, playing: !playing })
+    else move(0, true)
+  }
+  const playStep = (step = current.step) => {
+    const range = data.steps.find((s) => s.step === step)
+    if (range) set(startStep(data.batch, range))
+  }
+  return { ...data, i, last, current, playing, inStep, playingStep, speed, setSpeed, move, toggle, playStep }
 }
 
 type Player = NonNullable<ReturnType<typeof useLogPlayer>>
 
-export default function JobLogPlayer({ log, z }: { log: Player; z: boolean }) {
-  const { current, entries, i, last, rank, playing, move, toggle } = log
+export default function JobLogPlayer({
+  log,
+  z,
+  onPlayStep,
+  onInteract,
+}: {
+  log: Player
+  z: boolean
+  onPlayStep?: (step: number) => void
+  onInteract?: (scrub: boolean) => void
+}) {
+  const { current, entries, i, last, rank, playing, move, toggle, steps, speed, inStep } = log
   const { phase, activeLayer, route } = current
+  const range = steps.find((s) => s.step === current.step)!
+  const one = range.first === range.last
+  const stepAction = inStep
+    ? playing
+      ? z
+        ? '暂停本步'
+        : 'Pause step'
+      : z
+        ? '继续本步'
+        : 'Resume step'
+    : z
+      ? '播放本步'
+      : 'Play step'
+  const stepTip = one
+    ? z
+      ? '本步仅有一条日志'
+      : 'Only one entry for this step'
+    : z
+      ? '仅回放本步已记录的事件，首尾可能不完整。'
+      : 'Play only recorded events for this step. Its beginning or end may be missing.'
   function scrub(e: PointerEvent<HTMLDivElement>) {
     const elements = Array.from(e.currentTarget.children)
     const position = elements.findIndex((cell) => e.clientX < cell.getBoundingClientRect().right)
@@ -82,13 +119,33 @@ export default function JobLogPlayer({ log, z }: { log: Player; z: boolean }) {
       className="jlp"
       data-phase={phase ?? 'route'}
       aria-label={z ? '训练日志回放' : 'Training log replay'}
+      onPointerDownCapture={(e) =>
+        onInteract?.(!(e.target as Element).closest('.jlp-play-step,.jlp-speed,.jlp-play'))
+      }
+      onKeyDownCapture={(e) => {
+        if (e.key !== 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey)
+          onInteract?.(!(e.target as Element).closest('.jlp-play-step,.jlp-speed,.jlp-play'))
+      }}
     >
       <header>
         <span className="jlp-label" title={tip}>
           <ListOrdered size={14} />
           {z ? '日志顺序' : 'Log order'}
         </span>
-        <strong>Step {current.step}</strong>
+        {steps.length > 1 ? (
+          <Select
+            cls="jlp-step"
+            label={z ? '选择有日志的训练步' : 'Select a recorded step'}
+            value={current.step}
+            items={steps.map(({ step }) => [step, 'Step ' + step] as const)}
+            onChange={(v) => {
+              const target = steps.find((s) => s.step === Number(v))
+              if (target) move(target.first)
+            }}
+          />
+        ) : (
+          <strong>Step {current.step}</strong>
+        )}
         <span className="jlp-entry" title={title}>
           {route ? (
             <>
@@ -112,9 +169,28 @@ export default function JobLogPlayer({ log, z }: { log: Player; z: boolean }) {
           )}
         </span>
         <small title={tip}>{z ? '等间隔回放 · 无耗时数据' : 'Equal spacing · no timing'}</small>
-        <output>
-          {i + 1} / {last + 1}
-        </output>
+        <button
+          type="button"
+          className="jlp-play-step"
+          disabled={one}
+          title={stepTip}
+          aria-pressed={log.playingStep != null}
+          onClick={() => (inStep ? toggle() : (onPlayStep ?? log.playStep)(current.step))}
+        >
+          {log.playingStep != null ? (
+            <Pause size={11} fill="currentColor" />
+          ) : (
+            <Play size={11} fill="currentColor" />
+          )}
+          {stepAction}
+        </button>
+        <Select
+          cls="jlp-speed"
+          label={z ? '日志回放速度' : 'Log playback speed'}
+          value={speed}
+          items={speeds}
+          onChange={(v) => log.setSpeed(+v)}
+        />
       </header>
       <div className="jlp-body">
         <div className="jlp-controls">
@@ -188,6 +264,7 @@ export default function JobLogPlayer({ log, z }: { log: Player; z: boolean }) {
               data-active={i === n}
               aria-hidden
               data-step={entry.step}
+              data-selected-step={current.step === entry.step}
               data-new={n > 0 && entries[n - 1].step !== entry.step}
               title={entryTitle(entry, rank, z)}
             >
@@ -195,6 +272,9 @@ export default function JobLogPlayer({ log, z }: { log: Player; z: boolean }) {
             </span>
           ))}
         </div>
+        <output>
+          {i + 1} / {last + 1}
+        </output>
         <button
           type="button"
           className="jlp-end"
