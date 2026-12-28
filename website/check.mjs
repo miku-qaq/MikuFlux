@@ -31,6 +31,10 @@ try {
     await page.reload({ waitUntil: 'networkidle' })
     assert.equal(await $('html').getAttribute('data-theme'), theme)
     assert.equal(await $('html').evaluate((el) => el.scrollWidth - innerWidth), 0)
+    const chip = $('.art svg')
+    assert(await chip.isVisible())
+    assert.equal(await chip.locator('use[href="#mf-bank"]').count(), 6)
+    assert.equal(await chip.evaluate((svg) => svg.getAnimations({ subtree: true }).length), 0)
 
     await $('.status-options button:nth-child(3)').tap()
     assert.equal(await $('.menu-reading span').textContent(), 'GPU 26%')

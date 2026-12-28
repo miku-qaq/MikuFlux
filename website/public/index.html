@@ -9,7 +9,11 @@
     <meta name="description" content="用 MikuFlux 在 Mac 上监控远程 GPU、探索三维硬件拓扑，沿时间线回放模型训练。在线体验并下载 macOS 版。" />
     <meta property="og:title" content="MikuFlux · GPU 监控与训练回放" />
     <meta property="og:description" content="让每一步训练，清晰可见。在浏览器体验三维数字孪生，或下载 macOS 桌面版。" />
-    <meta property="og:image" content="https://miku-qaq.github.io/MikuFlux/img/processor-light.webp" />
+    <meta property="og:image" content="https://miku-qaq.github.io/MikuFlux/img/mikuflux-cover.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="MikuFlux 与分层 GPU 示意图" />
+    <meta name="twitter:card" content="summary_large_image" />
     <meta property="og:type" content="website" />
     <link rel="icon" href="./logo.svg" />
     <link rel="apple-touch-icon" href="./img/app-icon.png" />
@@ -84,15 +88,7 @@
             </div>
             <div class="requirements">macOS 14+ <b>·</b> Apple Silicon <b>·</b> {{size}} <button class="bare" data-install data-en="Install guide">安装说明</button></div>
           </div>
-          <div class="art" aria-hidden="true">
-            <div class="light"></div>
-            <svg class="signals" viewBox="0 0 720 480">
-              <path d="M214 90 359 145 503 90M359 145v54l142-55M359 199v54l137-55" />
-              <path d="m220 197 139 56v-54l-143-55m143 55v-54L214 90" />
-              <path d="m122 294-26-10H61m70 31H98l-14-10H39m114 25-41 26H81m146 1-52 37v15l-19 12" />
-              <path d="m564 320 64 34h23m-38-51h15l12-7h40m-88 30h34l21 12m-110 1 55 34v13h11" />
-            </svg>
-          </div>
+          <div class="art" aria-hidden="true">{{processor}}</div>
         </div>
       </section>
       <section id="features" class="wrap showcase" aria-label="功能预览" data-label-en="Product tour">

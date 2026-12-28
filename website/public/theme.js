@@ -13,11 +13,5 @@
   root.dataset.theme = mode === 'dark' ? 'dark' : 'light'
   if (isDemo) {
     root.dataset.appearance = root.dataset.theme
-  } else {
-    const preload = document.createElement('link')
-    preload.rel = 'preload'
-    preload.as = 'image'
-    preload.href = root.dataset.theme === 'dark' ? './img/processor.webp' : './img/processor-light.webp'
-    document.head.append(preload)
   }
 })()

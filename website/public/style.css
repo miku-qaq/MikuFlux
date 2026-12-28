@@ -18,10 +18,6 @@
   --button-text: #fff;
   --button-hover: #006c62;
   --glass: #ffffffed;
-  --chip: url('./img/processor-light.webp');
-  --blend: multiply;
-  --halo: #d8fbfc7d;
-  --sky: #ebf8fc73;
   --wordmark: linear-gradient(113deg, #009e85, #009d9d 55%, #0086c2);
   --preview: #f6f8fa;
   --preview-edge: #16486630;
@@ -62,10 +58,6 @@
   --button-text: #032321;
   --button-hover: #92ffe8;
   --glass: #06090de3;
-  --chip: url('./img/processor.webp');
-  --blend: screen;
-  --halo: #06222b78;
-  --sky: #0b1d251c;
   --wordmark: linear-gradient(113deg, #83ffe1 8%, #4aead4 55%, #4bc8fa);
   --preview: #0f1419;
   --preview-edge: #96d5d94d;
@@ -302,22 +294,7 @@ nav a[aria-current]::after {
   display: none;
 }
 .hero {
-  isolation: isolate;
   overflow: hidden;
-  position: relative;
-  background:
-    radial-gradient(ellipse 47% 66% at 75% 47%, var(--halo), transparent),
-    radial-gradient(ellipse 48% 55% at 16% 10%, var(--sky), transparent);
-}
-.hero::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: -1;
-  background-image: radial-gradient(#65bcd84d 0.7px, transparent 0.9px);
-  background-size: 21px 21px;
-  mask-image: radial-gradient(ellipse 60% 59% at 76% 49%, #000, transparent);
 }
 .stage {
   position: relative;
@@ -469,55 +446,73 @@ h1 span {
   top: 50%;
   transform: translateY(-49%);
   pointer-events: none;
-  mix-blend-mode: var(--blend);
   aspect-ratio: 3 / 2;
-  background: var(--chip) center / contain no-repeat;
-  mask-image: radial-gradient(ellipse 53% 52% at 50% 50%, black 75%, transparent 100%);
 }
-.light {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(ellipse 32% 23% at 50% 54%, #31ffe22e, transparent 90%);
-  animation: breathe 5s ease-in-out infinite;
-}
-@keyframes breathe {
-  0%,
-  100% {
-    opacity: 0.05;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
-.signals {
-  position: absolute;
-  inset: 0;
+.package {
+  --recess: #0e4747;
+  --guide: #94a8b2;
+  --lid-a: #f6f9fb;
+  --lid-b: #e3eaee;
+  --lid-c: #bccbd3;
+  --lip: #f9ffff;
+  --etch: #a4b4bf;
+  --inlay-a: #038c80;
+  --inlay-b: #004648;
+  --contact: #1c404e;
   width: 100%;
   height: 100%;
-  stroke: #cbfff9;
-  stroke-width: 1.6;
-  opacity: 0.85;
-  filter: drop-shadow(0 0 3px #00f7e5);
+  stroke: none;
+  stroke-linecap: butt;
+  overflow: visible;
 }
-.signals path {
-  stroke-dasharray: 22 216;
-  animation: route 5.8s linear infinite;
+:root[data-theme='dark'] .package {
+  --recess: #0a1c24;
+  --guide: #69808d;
+  --lid-a: #52616d;
+  --lid-b: #2f404a;
+  --lid-c: #15252c;
+  --lip: #95adba;
+  --etch: #688089;
+  --inlay-a: #9bf3e7;
+  --inlay-b: #32c4b0;
+  --contact: #000;
 }
-.signals path:nth-child(2) {
-  animation-delay: -2s;
+/* Move only the loose parts, leaving the board planted on the page. */
+.package .lid {
+  --rise: -12px;
+  --start: 54px;
 }
-.signals path:nth-child(n + 3) {
-  stroke-dasharray: 13 106;
-  animation-duration: 6.7s;
-  animation-delay: -1.8s;
+.package .die {
+  --rise: -5px;
+  --start: 27px;
 }
-.signals path:nth-child(4) {
-  animation-delay: -4.5s;
+.package :is(.lid, .die) {
+  animation: assemble 0.85s cubic-bezier(0.16, 0.8, 0.26, 1) backwards;
+  transition: transform 0.5s cubic-bezier(0.16, 0.8, 0.26, 1);
 }
-@keyframes route {
-  to {
-    stroke-dashoffset: -238;
+.package .guides {
+  animation: register 0.35s 0.25s backwards;
+}
+@keyframes register {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes assemble {
+  from {
+    transform: translateY(var(--start));
+  }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .art::before {
+    content: '';
+    position: absolute;
+    inset: 6% 14%;
+    pointer-events: auto;
+    clip-path: polygon(50% 0, 84% 14%, 84% 42%, 100% 60%, 100% 75%, 60% 99%, 0 74%, 0 60%, 16% 45%, 16% 16%);
+  }
+  .art:hover :is(.lid, .die) {
+    transform: translateY(var(--rise));
   }
 }
 .showcase {
@@ -1863,9 +1858,7 @@ dialog .compact {
   :root {
     scroll-behavior: auto;
   }
-  .signals {
-    display: none;
-  }
+
   *,
   *::before,
   *::after {

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { access, copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { processor } from './processor.mjs'
 import { basename, join } from 'node:path'
 
 const site = import.meta.dirname
@@ -35,6 +36,7 @@ if (dmg.length !== bytes || createHash('sha256').update(dmg).digest('hex') !== s
 }
 await access(join(root, 'dist', 'index.html'))
 const html = (await readFile(join(site, 'public', 'index.html'), 'utf8'))
+  .replace('{{processor}}', processor())
   .replaceAll('{{version}}', version)
   .replaceAll('{{sha256}}', sha256)
   .replaceAll('{{bytes}}', String(bytes))
