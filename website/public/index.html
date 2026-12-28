@@ -1,17 +1,17 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#06090d" />
+    <meta name="theme-color" content="#ffffff" />
+    <script src="./theme.js"></script>
     <title>MikuFlux · GPU 监控与训练回放</title>
     <meta name="description" content="用 MikuFlux 在 Mac 上监控远程 GPU、探索三维硬件拓扑，沿时间线回放模型训练。在线体验并下载 macOS 版。" />
     <meta property="og:title" content="MikuFlux · GPU 监控与训练回放" />
     <meta property="og:description" content="让每一步训练，清晰可见。在浏览器体验三维数字孪生，或下载 macOS 桌面版。" />
-    <meta property="og:image" content="https://miku-qaq.github.io/MikuFlux/img/processor.webp" />
+    <meta property="og:image" content="https://miku-qaq.github.io/MikuFlux/img/processor-light.webp" />
     <meta property="og:type" content="website" />
     <link rel="icon" href="./logo.svg" />
-    <link rel="preload" as="image" href="./img/processor.webp" />
     <link rel="stylesheet" href="./style.css" />
     <script defer src="./site.js"></script>
   </head>
@@ -27,6 +27,8 @@
       <symbol id="terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
       <symbol id="play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path fill="currentColor" stroke="none" d="M10 7.7a.6.6 0 0 0-.9.53v7.54a.6.6 0 0 0 .9.53l6.25-3.77a.62.62 0 0 0 0-1.06Z"/></symbol>
       <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.1" ry="9.5"/><path d="M2.5 12h19"/></symbol>
+      <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></symbol>
+      <symbol id="moon" viewBox="0 0 24 24"><path d="M20.7 14.1A9 9 0 0 1 9.9 3.3a9 9 0 1 0 10.8 10.8Z"/></symbol>
       <symbol id="box" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></symbol>
       <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
       <symbol id="route" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2.75"/><circle cx="18.5" cy="5" r="2.75"/><circle cx="18.5" cy="19" r="2.75"/><path d="M8 12c6 0 2-7 8-7M8 12c6 0 2 7 8 7"/></symbol>
@@ -45,6 +47,10 @@
           <a href="#faq" data-en="FAQ">常见问题</a>
         </nav>
         <div class="tools">
+          <div class="themes" role="group" aria-label="外观" data-label-en="Appearance">
+            <button data-mode="light" aria-pressed="true" aria-label="日间模式" data-label-en="Light mode"><svg aria-hidden="true"><use href="#sun"/></svg></button>
+            <button data-mode="dark" aria-pressed="false" aria-label="夜间模式" data-label-en="Dark mode"><svg aria-hidden="true"><use href="#moon"/></svg></button>
+          </div>
           <button id="language" class="bare" aria-label="Switch to English"><svg><use href="#globe"/></svg><span>EN</span></button>
           <a class="repo" href="https://github.com/miku-qaq/MikuFlux" target="_blank" rel="noopener" aria-label="GitHub"><svg><use href="#github"/></svg><span>GitHub</span></a>
           <button id="toggle" class="bare" aria-controls="nav" aria-expanded="false" aria-label="菜单" data-label-en="Menu"><svg><use href="#menu"/></svg></button>
@@ -69,7 +75,6 @@
             <div class="requirements">macOS 14+ <b>·</b> Apple Silicon <b>·</b> {{size}} <button class="bare" data-install data-en="Install guide">安装说明</button></div>
           </div>
           <div class="art" aria-hidden="true">
-            <img src="./img/processor.webp" alt="" width="1536" height="1024" fetchpriority="high" />
             <div class="light"></div>
           </div>
         </div>
@@ -83,7 +88,7 @@
         </div>
         <figure>
           <button class="screen" aria-label="放大查看界面" data-label-en="Enlarge screenshot">
-            <img width="1540" height="930" id="preview" src="./img/logical-peers.png" alt="查看四张 GPU 的逻辑拓扑与互联路径" />
+            <img width="1540" height="930" id="preview" loading="lazy" src="./img/logical-peers-light.webp" alt="查看四张 GPU 的逻辑拓扑与互联路径" />
             <span><svg><use href="#expand"/></svg></span>
           </button>
           <figcaption aria-live="polite">

@@ -44,11 +44,9 @@ await rm(out, { recursive: true, force: true })
 await cp(join(site, 'public'), out, copyOptions)
 await writeFile(join(out, 'index.html'), html)
 await copyFile(join(root, 'public', 'logo.svg'), join(out, 'logo.svg'))
-await mkdir(join(out, 'img'), { recursive: true })
-for (const image of ['logical-peers.png', 'training-steps.png', 'distributed-moe.jpg', 'connections.png']) {
-  await copyFile(join(root, 'docs', 'screenshots', image), join(out, 'img', image))
-}
 await cp(join(root, 'dist'), join(out, 'demo'), copyOptions)
+// Only the website's demo follows the site. The macOS build keeps native appearance handling.
+await copyFile(join(out, 'theme.js'), join(out, 'demo', 'appearance.js'))
 await copyFile(join(root, 'docs', 'THIRD_PARTY.md'), join(out, 'demo', 'THIRD_PARTY.md'))
 
 const downloads = join(out, 'downloads', version)

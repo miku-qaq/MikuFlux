@@ -5,9 +5,11 @@ const toggle = $('#toggle')
 const demo = $('#demo')
 const viewport = $('.viewport')
 const preview = $('#preview')
+const root = document.documentElement
+const modes = all('[data-mode]')
 const views = [
   {
-    file: 'logical-peers.png',
+    file: 'logical-peers',
     title: ['沿着连线，找到每张卡的位置', 'Trace the path between GPUs'],
     text: [
       '选中一张 GPU，查看它与 CPU、PCIe 总线和其他卡的连接关系。图中为四卡模拟数据。',
@@ -16,7 +18,7 @@ const views = [
     anchor: '从整机查看训练过程',
   },
   {
-    file: 'training-steps.png',
+    file: 'training-steps',
     title: ['回到某一步，逐层查看训练过程', 'Step through a training run'],
     text: [
       '按日志顺序回放前向、反向和参数更新。选中某一步，对照当时的 Loss 与硬件负载。图中为模拟训练日志。',
@@ -25,7 +27,7 @@ const views = [
     anchor: '看模型一步步训练',
   },
   {
-    file: 'distributed-moe.jpg',
+    file: 'distributed-moe',
     title: ['看清 Token 被分给了哪些专家', 'Follow tokens across experts'],
     text: [
       '沿着路由图查看专家分发，点选曲线定位事件。这个样例来自 Mac 上两个 CPU 进程的训练记录。',
@@ -34,7 +36,7 @@ const views = [
     anchor: '从整机查看训练过程',
   },
   {
-    file: 'connections.png',
+    file: 'connections',
     title: ['一次连接多台训练服务器', 'Bring your cluster into one view'],
     text: [
       '批量连接 SSH 主机，或一键恢复上次监控的服务器。图中使用模拟主机，启动时自动重连默认关闭。',
@@ -52,7 +54,7 @@ function showView(index) {
   const locale = Number(en)
   for (const tab of all('[data-view]'))
     tab.setAttribute('aria-pressed', String(Number(tab.dataset.view) === active))
-  const src = './img/' + view.file
+  const src = './img/' + view.file + '-' + root.dataset.theme + '.webp'
   if (preview.getAttribute('src') !== src) preview.src = src
   preview.alt = view.title[locale]
   $('#feature-title').textContent = view.title[locale]
@@ -68,6 +70,31 @@ for (const tab of all('[data-view]')) {
     all('[data-view]')[active].focus()
   }
 }
+function demoUrl(cards) {
+  const query = new URLSearchParams({ lang: en ? 'en' : 'zh', theme: root.dataset.theme })
+  if (cards) query.set('count', String(cards))
+  return './demo/?' + query
+}
+function showTheme(mode) {
+  root.dataset.theme = mode
+  $('meta[name="theme-color"]').content = mode === 'dark' ? '#06090d' : '#ffffff'
+  for (const button of modes) {
+    button.setAttribute('aria-pressed', String(button.dataset.mode === mode))
+    button.title = button.getAttribute('aria-label')
+  }
+  for (const link of all('[data-try]')) link.href = demoUrl()
+  showView(active)
+}
+for (const button of modes) {
+  button.onclick = () => {
+    showTheme(button.dataset.mode)
+    try {
+      localStorage.setItem('mikuflux-website-theme', button.dataset.mode)
+    } catch {
+      // Keep the in-memory selection when persistence is unavailable.
+    }
+  }
+}
 function setLanguage(useEnglish) {
   en = useEnglish
   document.documentElement.lang = en ? 'en' : 'zh-CN'
@@ -80,10 +107,9 @@ function setLanguage(useEnglish) {
     element.dataset.labelZh ??= element.getAttribute('aria-label')
     element.setAttribute('aria-label', en ? element.dataset.labelEn : element.dataset.labelZh)
   }
-  for (const link of all('[data-try]')) link.href = en ? './demo/?lang=en' : './demo/'
   $('#language span').textContent = en ? '中文' : 'EN'
   $('#language').setAttribute('aria-label', en ? '切换为中文' : 'Switch to English')
-  showView(active)
+  showTheme(root.dataset.theme)
 }
 const url = new URL(location.href)
 setLanguage(url.searchParams.get('lang') === 'en')
@@ -173,7 +199,7 @@ function fitDemo() {
 }
 new ResizeObserver(fitDemo).observe(viewport)
 function loadDemo() {
-  const src = './demo/?count=' + count + '&lang=' + (en ? 'en' : 'zh')
+  const src = demoUrl(count)
   $('#demo a').href = src
   const frame = document.createElement('iframe')
   frame.title = en ? 'MikuFlux simulation' : 'MikuFlux 模拟演示'

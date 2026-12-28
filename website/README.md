@@ -2,7 +2,9 @@
 
 [GitHub Pages](https://miku-qaq.github.io/MikuFlux/) · [ChatGPT Sites](https://mikuflux.mirena125194847.chatgpt.site/) · [桌面版发布记录](https://github.com/miku-qaq/MikuFlux/releases)
 
-官网和桌面端在同一仓库维护。网站源码在 `website/public/`，独立于桌面应用的 `public/`。两者共用 MikuFlux 标志。官网的「在线体验」按需加载应用前端，使用浏览器自带的模拟模式，没有桌面端的 SSH 桥接。截图来自 `docs/screenshots/`，首屏芯片为概念插图。
+官网和桌面端在同一仓库维护。网站源码在 `website/public/`，独立于桌面应用的 `public/`。两者共用 MikuFlux 标志。官网的「在线体验」按需加载应用前端，使用浏览器自带的模拟模式，没有桌面端的 SSH 桥接。两套主题的截图来自离线模拟场景和内置训练样例，首屏芯片为概念插图。
+
+官网首次访问使用日间模式，右上角的太阳和月亮按钮可切换日间与夜间。选择保存在当前站点的浏览器本地存储中。官网构建只在 `website/dist/demo/` 中替换演示页的外观初始化脚本，使其打开时跟随官网主题。桌面应用仍保留自己的外观偏好。
 
 ## 本地预览
 
