@@ -4,8 +4,10 @@ import { board, rack } from './board'
 import { bridge, flow } from './flow'
 import { disposeGraph, layout, plane } from './geometry'
 import { createLabel, type Label } from './labels'
-import { buildPackage, gpuPackage, isHBM } from './package'
+import { buildPackage, gpuPackage, packageVariant } from './package'
 import type { Sample, TwinProps } from '../types'
+import { hardware } from './hardware'
+import { buildFabric } from './fabric'
 import { studio } from './palette'
 import { isNVLink, peerRelations } from './peers'
 
@@ -15,7 +17,8 @@ export function topology(p: TwinProps) {
     ? JSON.stringify(['cluster', p.hosts.map((h) => [h.name, h.sample?.gpus.length])])
     : JSON.stringify([
         p.sample?.host,
-        p.sample?.gpus.map((g) => [g.index, isHBM(g)]),
+        p.sample?.gpus.map((g) => [g.index, packageVariant(g), g.bus, g.numa, g.numaSource, g.pciPath]),
+        hardware(p.sample).order,
         // Only renderable tracks require geometry. Their array indices are
         // retained for picking. PCIe class changes leave the camera alone.
         p.sample?.links.flatMap((l, i) => (isNVLink(l.kind) ? [[i, l.kind, l.from, l.to]] : [])),
@@ -28,6 +31,13 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
     targets: T.Mesh[] = [],
     labels: Label[] = []
   const grid = layout(cluster ? hosts.length : (sample?.gpus.length ?? 0), cluster)
+  const plan = hardware(cluster ? undefined : sample)
+  // Keep every array indexed by the original sample. Only the spatial
+  // assignment changes, so focus, picking, GPU metrics and links stay aligned.
+  const positions = grid.slots.slice()
+  plan.order.forEach((input, position) => {
+    grid.slots[input] = positions[position]
+  })
   let compact = false
   let peers = peerRelations(undefined, null)
   let previousSelection: number | null = null
@@ -81,15 +91,16 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
       label.anchor.set(slot.x, 1.1, slot.z)
       labels.push(label)
       const count = sample?.gpus.length ?? 0
-      const cols = Math.ceil(count / 2)
+      const { cols, rows } = layout(count)
+      let mapped: Sample | undefined
+      let order: number[] = []
       const chips = Array.from({ length: count }, (_, j) => {
-        const w = 3.25 / cols
-        const mesh = plane(Math.min(w * 0.875, 1.34), 0.78, 0.986, activity('die', j))
-        mesh.position.set(
-          ((j % cols) - (cols - 1) * 0.5) * w,
-          0.986,
-          count === 1 ? 0 : j < cols ? -0.464 : 0.464,
-        )
+        const w = 3.25 / cols,
+          h = 1.856 / rows
+        const row = Math.floor(j / cols)
+        const span = Math.min(cols, count - row * cols)
+        const mesh = plane(Math.min(w * 0.875, 1.34), Math.min(0.78, h * 0.84), 0.986, activity('die', j))
+        mesh.position.set(((j % cols) - (span - 1) * 0.5) * w, 0.986, (row - (rows - 1) * 0.5) * h)
         unit.root.add(mesh)
         return mesh
       })
@@ -100,9 +111,13 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
         const now = h.status === 'online' ? h.sample : undefined
         const over = hit?.type === 'host' && hit.key === i
         label.data(h, over, p.lang === 'zh', p.theme)
+        if (mapped !== now) {
+          mapped = now
+          order = hardware(now).order
+        }
         chips.forEach((mesh, j) => {
           const u = mesh.material.uniforms,
-            v = now?.gpus[j]?.util
+            v = now?.gpus[order[j]]?.util
           u.rate.value = v == null ? -1 : v / 100
           u.t.value = time
           advancePhase(mesh.material, dt, u.rate.value)
@@ -117,6 +132,13 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
     const substrate = board(grid)
     root.add(substrate.base)
     attachShadow(substrate.contact)
+    if (plan.roots.size) {
+      const paths = buildFabric(plan, substrate.sockets)
+      root.add(paths.root)
+      ticks.push((p, _time, _dt, _blend, hit) =>
+        paths.update(!!p.fabric, hit?.type === 'gpu' ? hit.key : p.selected),
+      )
+    }
     const network = flow(
       { x: substrate.nic.x, z: substrate.nic.z - 0.88 },
       { x: substrate.nic.x, z: substrate.nic.z - 0.09 },
@@ -127,15 +149,15 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
     root.add(network.mesh)
     ticks.push((p, _time, dt) => {
       const sys = p.sample?.system
-      network.mesh.visible = sys?.netTx != null || sys?.netRx != null
+      network.mesh.visible = !p.fabric && (sys?.netTx != null || sys?.netRx != null)
       network.update(sys?.netTx, sys?.netRx, dt, p.settings.glow)
     })
-    const packages = new Map<boolean, ReturnType<typeof buildPackage>>()
+    const packages = new Map<ReturnType<typeof packageVariant>, ReturnType<typeof buildPackage>>()
     sample.gpus.forEach((gpu, i) => {
       const id = gpu.index,
-        hbm = isHBM(gpu)
-      if (!packages.has(hbm)) packages.set(hbm, buildPackage(hbm))
-      const item = gpuPackage(packages.get(hbm)!, id)
+        variant = packageVariant(gpu)
+      if (!packages.has(variant)) packages.set(variant, buildPackage(variant))
+      const item = gpuPackage(packages.get(variant)!, id)
       const slot = grid.slots[i]
       item.root.position.set(slot.x, 0, slot.z)
       root.add(item.root)
@@ -152,8 +174,8 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
         { x: slot.x + side * 1.52, z: port.z + turn * 0.76 },
         { x: port.x, z: port.z - turn * 0.358 },
         'pcie',
-        0.404,
-        0.168,
+        0.54,
+        0.21,
       )
       root.add(local.mesh)
       ticks.push((p, time, dt, blend, hit, detail) => {
@@ -171,6 +193,7 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
           processes.get(id)?.size,
           peer?.link.kind,
           mark?.phase,
+          p.fabric ? plan.entries[i] : undefined,
         )
         item.update(
           g,
@@ -186,7 +209,7 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
           !!peer,
           mark,
         )
-        local.mesh.visible = g.tx !== null || g.rx !== null
+        local.mesh.visible = !p.fabric && (g.tx != null || g.rx != null)
         local.update(g.tx, g.rx, dt, p.settings.glow, p.focused && !selected ? 0.26 : 1)
       })
     })
@@ -200,7 +223,7 @@ export function buildModel(parent: HTMLElement, props: () => TwinProps) {
       target(path.mesh, 'link', i)
       ticks.push((p, _time, dt, _blend, hit) => {
         const link = p.sample!.links[i]
-        path.mesh.visible = link.forward != null || link.reverse != null
+        path.mesh.visible = !p.fabric && (link.forward != null || link.reverse != null)
         const hover = hit?.type === 'link' && hit.key === i
         path.update(link.forward, link.reverse, dt, p.settings.glow, hover ? 1.5 : p.focused ? 0.6 : 1)
       })

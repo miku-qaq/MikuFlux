@@ -230,6 +230,14 @@ print(json.dumps(rows))
   const request = async (type) => (await posts()).filter((m) => m.type === type).at(-1)
   const first = end - 8640000
   const series = [0, 1, 2].map((n) => ({ ...frame(4 + n).sample, ts: first + n * 1000 }))
+  // An offline file can end with scalar metrics after its final phase.
+  for (const s of series) {
+    s.processes[0].observation.events = [
+      { step: 220, phase: 'forward', activeLayer: 4 },
+      { step: 220, phase: 'backward', activeLayer: 4 },
+      { step: 220, phase: 'optimizer' },
+    ]
+  }
   const records = [
     { start: first, end: first + 2000, count: 3 },
     { start: first - 214000, end: first - 24000, count: 191 },
@@ -288,6 +296,14 @@ print(json.dumps(rows))
   assert.equal(await $('.jt-sm .jt-point').count(), 3)
   assert.equal(await $('.measured').innerText(), '历史实测')
   assert.equal((await posts()).filter((e) => e.type === 'connect').length, 1)
+  const archivedTime = await $('.toolbar time').innerText()
+  await $('.jlp-strip').press('Home')
+  await $('.mf-job-scene[data-stage="forward"][data-recorded-sheet="2"][data-log-step="220"]').waitFor()
+  assert.match(await $('.jt-log strong').innerText(), /221/)
+  await $('.jlp-strip').press('End')
+  await $('.mf-job-scene[data-stage="optimizer"]:not([data-recorded-sheet])').waitFor()
+  assert.equal(await $('.toolbar time').innerText(), archivedTime)
+  assert.equal(await $('.live-indicator').innerText(), '已暂停')
   await page.evaluate(() => window.toggleJobViewport())
   const path = await $('.mf-js-device-lead path').getAttribute('d')
   await $('.mf-js-presets button').last().click()
@@ -316,7 +332,7 @@ print(json.dumps(rows))
   const track = await $('.ta-cells').first().boundingBox()
   await page.mouse.click(track.x + track.width * (1 - 0.26 / 60), track.y + 8)
   await $('.jt-gap').waitFor()
-  assert.equal(await $('.jt-detail').count(), 0)
+  assert.equal(await $('.jt-detail,.jlp').count(), 0)
   assert.equal(await $('.mf-js-process strong').isVisible(), false)
   await $('.live-button').click()
   await $('.jt-missing').waitFor()
@@ -387,6 +403,18 @@ def group(rank, phase):
     log = api['observation_log']((cfg + line).encode(), rank, 2)
     result = api['observation_args'](('\0'.join(cmd.split())+'\0').encode(), log.pop('config',None))
     result.update(log)
+    if phase == 'backward':
+        writes = [
+            '[rank0]: step=97 | phase=forward | layer_idx=0',
+            '[rank0]: step=97 | phase=backward | layer_idx=4',
+            '[rank0]: step=97 | phase=optimizer',
+            '[rank0]: step=98 | phase=forward | layer_idx=7',
+            json.dumps(dict(step=98,event='moe_dispatch',rank=0,expert_id=5,peer_rank=1,tokens=64)),
+            '[rank0]: step=98 | phase=forward | layer_idx=21',
+            '[rank0]: step=98 | phase=backward | layer_idx=29',
+            line,
+        ]
+        result['events'] = api['observation_history'](('\n'.join(writes)).encode(),rank,2)[1]
     return result
 print(json.dumps([group(0,'forward'),group(0,'backward'),group(1,'forward'),group(0,'route')]))
 `,
@@ -425,11 +453,41 @@ print(json.dumps([group(0,'forward'),group(0,'backward'),group(1,'forward'),grou
   assert.match(await $('.jg-member[data-rank="1"] .jg-step').innerText(), /Δ -4/)
   assert.equal(await $('.jt-events button').count(), 2)
   await $('.mf-job-scene[data-recorded-sheet="10"][data-stage="backward"]').waitFor()
+  const stripe = $('.jlp-strip')
+  const logTime = await $('.toolbar time').innerText()
+  assert.equal(await stripe.getAttribute('aria-valuemax'), '8')
+  await stripe.press('Home')
+  await $('.mf-job-scene[data-stage="forward"][data-recorded-sheet="0"][data-log-step="97"]').waitFor()
+  await stripe.press('ArrowRight')
+  await $('.mf-job-scene[data-stage="backward"][data-recorded-sheet="2"]').waitFor()
+  await $('.jlp-strip [data-phase="route"]').click()
+  await $('.mf-job-scene[data-stage="route"]:not([data-recorded-sheet])').waitFor()
+  assert.match(await $('.mf-js-dispatch').innerText(), /R1 · E5/)
+  assert.match(await $('.mf-js-dispatch button').getAttribute('title'), /second.invalid/)
+  assert.match(await $('.jg-member[data-rank="0"] .jg-phase').innerText(), /反向 L22/)
+  assert.match(await $('.jg-member[data-rank="1"] .jg-phase').innerText(), /前向 L22/)
+  assert.match(await $('.jlp-entry').innerText(), /64 tokens/)
+  assert.equal(await $('.jg-route').count(), 0)
+  await shot('log-route')
+  await $('.jlp-end').click()
+  await $('.jlp-play').click()
+  await $('.mf-job-scene[data-stage="forward"][data-recorded-sheet="0"]').waitFor()
+  await $('.mf-job-scene[data-stage="backward"][data-recorded-sheet="2"]').waitFor()
+  await $('.jlp-play').click()
+  assert.equal(await $('.jlp-play').getAttribute('aria-pressed'), 'false')
+  await stripe.press('Escape')
+  assert.equal(await $('.toolbar time').innerText(), logTime)
+  assert.equal(await $('.live-indicator').innerText(), '实时')
+  assert.equal(await $('.mf-js-process strong').innerText(), '72%')
+  await $('.mf-job-scene[data-stage="backward"][data-recorded-sheet="10"]').waitFor()
+  await stripe.blur()
+  await shot('log-order')
   await $('.mf-js-event').click()
   assert.match(await $('.mf-js-explore output').innerText(), /21–22/)
   await shot('rank-layer')
   await $('.jt-events button').last().click()
   await $('.mf-job-scene[data-stage="forward"]').waitFor()
+  assert.equal(await $('.jlp').count(), 0)
   assert.equal(await $('.jg-member').count(), 1)
   await $('.live-button').click()
   await send(worker(3))
@@ -444,7 +502,7 @@ print(json.dumps([group(0,'forward'),group(0,'backward'),group(1,'forward'),grou
   await page.waitForFunction(() => document.querySelectorAll('.jg-member').length === 1)
   await shot('peer-departure')
   console.log(
-    'PASS log configuration, phase history, layer selection, rank navigation, pause and peer disconnect',
+    'PASS ordered log and route replay, hardware isolation, phase history, rank navigation and peer disconnect',
   )
   const pageRequest = await request('history')
   const transfer = { type: 'history', host: pageRequest.host, id: pageRequest.id }

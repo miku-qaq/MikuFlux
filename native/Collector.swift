@@ -181,6 +181,38 @@ enum ProbeWire {
         guard let s = value as? String, !s.isEmpty else { return nil }
         return String(s.prefix(512)).components(separatedBy: .controlCharacters).joined(separator: " ")
     }
+    private static let pciAddress = try! NSRegularExpression(
+        pattern: #"\A(?:0000)?[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[01][0-9a-fA-F]\.[0-7]\z"#)
+    private static func bdf(_ value: Any?) -> String? {
+        guard let s = value as? String, s.utf8.count == 12 || s.utf8.count == 16,
+              pciAddress.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil else { return nil }
+        return s.suffix(12).lowercased()
+    }
+    private static func locality(_ devices: [Object], gpus: inout [Object]) {
+        let buses = devices.map { bdf($0["bus"]) }
+        var counts = [String: Int](), uuids = [String: Int]()
+        for bus in buses.compactMap({ $0 }) { counts[bus, default: 0] += 1 }
+        for uuid in gpus.compactMap({ $0["uuid"] as? String }) { uuids[uuid, default: 0] += 1 }
+        for (i, item) in devices.enumerated() {
+            guard item["vendor"] as? String == "NVIDIA", let bus = buses[i], counts[bus] == 1 else { continue }
+            if let uuid = gpus[i]["uuid"] as? String, uuids[uuid] != 1 { continue }
+            if let raw = item["numa"] as? NSNumber, !CFNumberIsFloatType(raw),
+               let node = integer(raw), node <= 65535,
+               let source = item["numaSource"] as? String, source == "sysfs" || source == "topo" {
+                gpus[i]["numa"] = node
+                gpus[i]["numaSource"] = source
+            }
+            // Never trim malformed chains. An empty path means a confirmed
+            // direct root-bus endpoint, not an absent or unreadable chain.
+            guard let path = item["pciPath"] as? [String], path.count <= 16 else { continue }
+            var seen = Set([bus.prefix(7)])
+            guard path.allSatisfy({ parent in
+                bdf(parent) == parent && parent.prefix(4) == bus.prefix(4)
+                    && counts[parent] == nil && seen.insert(parent.prefix(7)).inserted
+            }) else { continue }
+            gpus[i]["pciPath"] = path
+        }
+    }
     private static func metrics(_ raw: Object, _ keys: [String]) -> Object {
         var result: Object = [:]
         for key in keys {
@@ -217,6 +249,7 @@ enum ProbeWire {
             for key in ["uuid", "bus", "pcie", "mig"] { gpu[key] = (string(item[key]) as Any?) ?? NSNull() }
             gpus.append(gpu)
         }
+        locality(devices, gpus: &gpus)
         var sample: Object = [
             "host": host, "ts": now, "remoteTs": stamp, "interval": interval, "source": source,
             "user": (string(raw["user"]) as Any?) ?? NSNull(), "gpus": gpus,

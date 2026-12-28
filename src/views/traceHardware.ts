@@ -1,4 +1,5 @@
 import type { GPU, Link, Sample } from '../types'
+import { hardwareEndpoints, pciAddress } from '../twin/hardware.ts'
 
 type Frame = Pick<Sample, 'interval' | 'gpus' | 'links'> & { remoteTs: number }
 export type TraceHardware = { version: 1; samples: Frame[] }
@@ -23,6 +24,9 @@ const gpuKeys = [
   'name',
   'uuid',
   'bus',
+  'numa',
+  'numaSource',
+  'pciPath',
   'pcie',
   'mig',
   'util',
@@ -136,15 +140,33 @@ function frames(rows: unknown[], importing: boolean): Frame[] {
     check(cardCount <= 32_768 && linkCount <= 65_536)
     const cards = new Map<number, GPU>()
     const ids = new Set<string>()
+    const buses = new Set<string>()
     for (const raw of r.gpus) {
       const card = gpu(raw, importing)
       check(!cards.has(card.index))
       cards.set(card.index, card)
+      const address = pciAddress(card.bus)
+      if (address) {
+        check(!buses.has(address))
+        buses.add(address)
+      }
       if (card.uuid) {
         const id = card.uuid.toLowerCase()
         check(!ids.has(id))
         ids.add(id)
       }
+    }
+    // Check the whole frame so no GPU can also be a bridge, and shared
+    // downstream buses cannot have incompatible parents. Copy only verified
+    // fields. Older files have no locality keys and remain unchanged.
+    const gpus = [...cards.values()]
+    for (const { gpu: raw, slot, node, path } of hardwareEndpoints(r.gpus)) {
+      if (node != null) {
+        gpus[slot].numa = node
+        gpus[slot].numaSource = raw.numaSource
+      } else if (importing) check(!Object.hasOwn(raw, 'numa') && !Object.hasOwn(raw, 'numaSource'))
+      if (path) gpus[slot].pciPath = path.slice()
+      else if (importing) check(!Object.hasOwn(raw, 'pciPath'))
     }
     const pairs = new Set<string>()
     const links: Link[] = []
@@ -170,7 +192,7 @@ function frames(rows: unknown[], importing: boolean): Frame[] {
       })
     }
     // Keep empty frames within a recording to represent telemetry gaps.
-    result.push({ remoteTs, interval, gpus: [...cards.values()], links })
+    result.push({ remoteTs, interval, gpus, links })
   }
   check(cardCount > 0)
   return result

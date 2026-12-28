@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client'
+import { hardware } from './twin/hardware'
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
@@ -87,6 +88,7 @@ function App() {
   const trace = page === 'trace'
   const [openedTrace, setOpenedTrace] = useState(false)
   const [streamPage, setStreamPage] = useState(false)
+  const [fabricHost, setFabricHost] = useState<string>()
   const [hint, help] = useState(false)
   const [warning, warn] = useState('')
   const {
@@ -149,11 +151,17 @@ function App() {
     setSelected(next.gpu.index)
     setLink(undefined)
     setFocused(false)
+    setFabricHost(undefined)
     setJobMode(next.key)
   }
   useLayoutEffect(() => {
     if (inJob && jobMode === 'auto' && automatic) showJob(automatic)
   }, [inJob, jobMode, automatic?.key])
+  const routes = useMemo(
+    () => (!cluster && !demo && !inJob && sample?.gpus.length ? hardware(sample) : undefined),
+    [cluster, demo, inJob, sample],
+  )
+  const fabric = !!routes?.roots.size && !focused && fabricHost === sample?.host
   const currentLink = link && sample?.links.find((l) => l.from === link.from && l.to === link.to)
   const active = hosts.filter(online)
   const devices = active.flatMap((h) => h.sample!.gpus)
@@ -234,6 +242,7 @@ function App() {
       project(action === 'reset' ? 'isometric' : action)
     setCamera((old) => ({ action, id: old.id + 1 }))
     if (action === 'reset') {
+      setFabricHost(undefined)
       setFocused(false)
       setOrbit(false)
     }
@@ -779,6 +788,7 @@ function App() {
                             />
                           ) : canView ? (
                             <Twin
+                              fabric={fabric}
                               theme={theme}
                               {...{
                                 sample,
@@ -807,6 +817,13 @@ function App() {
                           )}
                           {!inJob && (
                             <SceneTools
+                              routes={routes}
+                              fabric={fabric}
+                              toggleFabric={() => {
+                                help(false)
+                                setFabricHost(fabric ? undefined : sample?.host)
+                                if (!fabric && !narrow) setRight(true)
+                              }}
                               showJob={
                                 jobs.length
                                   ? () =>

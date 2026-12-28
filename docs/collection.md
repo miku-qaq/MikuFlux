@@ -67,6 +67,8 @@ ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes your-alias \
 
 ### 训练步与速率
 
+**按写入顺序回看阶段**。从训练步曲线相同的读取范围中，同时提取最多 32 条明确的阶段、层号或完整专家派发记录。不同阶段可共享步号，记录本身没有硬件时间戳。该序列随本机历史保存，普通时间线导出会移除它。详见[日志顺序回放](observation-format.md#日志顺序回放)。
+
 **按训练步查看日志**。本账号进程的标准输出和标准错误各自记录首次读取的位置。之后在相同的 32 KiB 尾部读取范围内，校验文件身份、修改时间、Rank 信息和上次末尾最多 128 字节的摘要，排除连接前的内容和跨越首次读取位置的半行。更换文件、无法核对重叠内容或缓存失效时重新建立起点。位置和摘要仅保留在远端探针内存中。每次最多返回最近 32 个不同步号，至少有两个有效 Loss 才绘制曲线。缺步或缺少 Loss 时断线。悬停或使用方向键检查曲线，不会移动硬件时间线。详见[训练步曲线](observation-format.md#连接后的训练步曲线)。
 
 **按采样时间回看硬件**。在当前任务最近 60 秒的样本内，对重复步号去重。步号回退时从新序列开始，避免把恢复训练前后的 Loss 连在一起。点「← Step」定位上一个实际看到的不同步号，中间未观察到的步不补点。
@@ -89,7 +91,8 @@ ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes your-alias \
 | 显存占用 | NVIDIA 显存用量、容量，MiB | 比值来自同一设备的用量和容量。MIG 仅保留物理卡及可读取的模式标识，部分指标不可用 |
 | 传感器、时钟、ECC | 温度 °C，功耗与功率上限 W，SM 与显存 MHz，当前驱动周期内不可纠正 ECC 错误总数 | 驱动不支持某些查询字段时会降级，缺少的字段保持未知 |
 | PCIe RX / TX | 优先 [NVML PCIe 计数接口](https://docs.nvidia.com/deploy/nvml-api/620/api/group__nvmlDeviceQueries.html)，KB/s 除以 1000，缺失时尝试 `nvidia-smi dmon -s t -c 1` | GPU 视角的接收与发送。按 dmon 列名识别方向，换算为 MB/s。未标单位时按默认 MB/s 解析，显式标注的陌生单位保留缺测。NVML 的观测窗约 20 ms，可能错过短峰值，不能确定对端 |
-| 拓扑 | `nvidia-smi topo -m`，约每分钟或设备变化时刷新 | 只保留 GPU 之间的逻辑路径类型。NV# 等符号表达可达性，不能证明当前有数据流或物理插槽位置 |
+| GPU 可达性 | `nvidia-smi topo -m`，约每分钟或设备变化时刷新 | 保留双方一致的路径类型。NV# 等符号表达可达性，不能证明当前有数据流或物理插槽位置 |
+| NUMA 亲和性、PCI 上游桥 | Linux sysfs 设备树，辅以 `nvidia-smi topo -m` 的 NUMA Affinity 列 | 按每卡的 PCI 地址核对。NUMA 编号和上游桥链可独立缺失，机箱槽位和器件物理尺寸仍未知 |
 | NVLink | `nvidia-smi nvlink -gt d` 的有效载荷累计 KiB。按相邻两次的单调时钟差分，再乘以 1024 并除以 10⁶，得到 MB/s | 只汇总读到的通道。首帧、间隔超过 25 秒、计数器回退或通道集合变化时不画对应速率。直连速率要求相邻两帧都能通过 NVML 交叉验证两端远端 PCI 地址，通道对应关系稳定且数量与拓扑相符。交换网络或端点未知时只提供每卡聚合 |
 | NVIDIA 进程 | NVML ComputeRunningProcesses 或 `nvidia-smi --query-compute-apps`，配合 Linux /proc | 仅含可见计算进程。容器 PID 命名空间、MIG 和访问控制可能限制可见性，UUID 无法映射时放弃不完整的进程表 |
 | 进程 CPU | Linux `/proc/<pid>/stat` 用户态与内核态时钟滴答增量，按单调时钟间隔换算 | 单核满载为 100%，多线程可超过 100%。同一进程跨卡共享此值，不能按卡求和。首帧、进程启动时刻变化、计数回退或间隔超过 25 秒时缺测 |
@@ -100,6 +103,13 @@ ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes your-alias \
 [NVIDIA SMI 官方手册](https://docs.nvidia.com/deploy/nvidia-smi/index.html)给出了 dmon、pmon、topo 和 nvlink 各自的指标语义。[昇腾文档中的 910B 示例](https://ascend.github.io/docs/sources/flagscale/index.html)可用于核对双行列布局。
 
 本地 `ts` 是收到该帧时的 Unix 毫秒，原始 JSON 同时保留 `remoteTs`。采集端按顺序查询，因此同一帧各字段的硬件测量窗口不完全同步。Swift 用当前连接内最小的两端时差估计积压，拒绝重复、倒序或比基线迟到超过 3 秒和 1.5 倍采样间隔中较大值的帧。这不能替代跨服务器时钟同步。受网络延迟、命令执行时间或驱动查询开销影响，实际间隔可能偏大。
+
+### GPU 所属 NUMA 节点与 PCI 路径
+
+- [探针](../native/probe.py)仅对已列出的 NVIDIA GPU 检查 `/sys/bus/pci/devices/<PCI 地址>`。将 NVIDIA 的零扩展域号转换为四位，核对设备真实目录位于 `/sys/devices/` 下、目录名、厂商、设备类别和读取前后的文件身份。仅访问 `vendor`、`class` 和 `numa_node` 三个属性。没有 `nvidia-smi` 时也能使用 sysfs。设备编号、UUID 或 PCI 地址变化会立即刷新，其他情况下缓存 60 秒。没有新命令、安装步骤或提权请求。
+- `numa` 表示 GPU 关联的 NUMA 节点，`numaSource` 标明来源。优先读取 `numa_node`（`sysfs`）。若读数为 -1 或不可用，使用列数、表头、设备编号和对角标记均可核对的 `NUMA Affinity` 单值（`topo`）。CPU Affinity 和 GPU NUMA ID 不参与替代。两个有效来源冲突时省略 NUMA 字段。节点编号 0 是有效值，不能由节点编号推断物理 CPU 数量。
+- `pciPath` 只含从根总线到 GPU 上游的 PCI 设备地址，按根到叶排列，排除 GPU 本身，最多 16 项。每一项以小写 `dddd:bb:dd.f` 表示。只有完整路径能追到同域的 PCI 根总线时才返回此字段。`[]` 表示端点直接位于可见的根总线上，缺少字段表示未知。虚拟机或容器可能只提供经过映射的设备树。探针不传输文件路径，单靠这些地址无法复原机箱插槽、交换芯片型号或内部连线。
+- 每帧按唯一 GPU 地址核对，已知 UUID 重复时也排除相关卡的拓扑字段。[桌面接收端](../native/Collector.swift)再次检查地址格式、路径长度、域号、重复总线、端点冲突和 NUMA 来源。无法验证时保留独立的负载读数。旧历史记录缺少这些字段时不使用当前拓扑补齐。
 
 ### NVIDIA 局部故障与驱动兼容
 

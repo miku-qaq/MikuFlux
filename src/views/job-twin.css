@@ -480,3 +480,12 @@
   display: block;
   background: var(--purple);
 }
+
+.jt-visual[data-player='true'] .jt-caption {
+  min-height: 27px;
+}
+@container (max-width:592px) {
+  .jt-visual[data-player='true'] {
+    height: 408px;
+  }
+}

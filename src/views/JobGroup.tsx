@@ -2,14 +2,14 @@ import { useState } from 'react'
 import { ArrowUpRight, ChevronLeft, ChevronRight, Network } from 'lucide-react'
 import type { Lang, Sample } from '../types'
 import { fmt } from '../model'
+import { entryBadge, entryTitle } from './jobLog'
 import type { Job } from './jobs'
-import { groupAt, type Dispatch, type RankLane, type WorkerStep, type RankProgress } from './jobGroup.ts'
+import type { Group, Dispatch, RankLane, WorkerStep, RankProgress } from './jobGroup.ts'
 import './job-group.css'
 
 interface Props {
-  sample: Sample
+  group?: Group
   job: Job
-  peers: Sample[]
   lang: Lang
   onJump: (sample: Sample, job: Job) => void
 }
@@ -146,6 +146,13 @@ function Members({
         const value = showSM ? fmt(sm, '%') : fmt(other.process.memory, ' MiB')
         const { reading, devices } = progress.workers.get(rank)!
         const step = describeStep(reading, z)
+        // Each rank reports its own last line. Never claim these entries
+        // happened concurrently or apply the local replay cursor to peers.
+        const o = other.observation
+        const record =
+          reading.state === 'current' && (o.phase || o.route)
+            ? { step: reading.step, phase: o.phase, activeLayer: o.activeLayer, route: o.route }
+            : undefined
         const count = devices > 1 ? devices + (z ? ' 卡' : ' devices') : ''
         const title = [
           'Rank ' + rank,
@@ -154,6 +161,7 @@ function Members({
           'PID ' + other.process.pid,
           label + ' ' + value,
           step,
+          record && entryTitle(record, rank, z),
           count,
         ]
           .filter(Boolean)
@@ -182,6 +190,11 @@ function Members({
             </strong>
             <span className="jg-step" data-state={reading.state}>
               <span>{step}</span>
+              {record && (
+                <span className="jg-phase" data-phase={record.phase ?? 'route'}>
+                  {entryBadge(record, z)}
+                </span>
+              )}
               {count && <span>{count}</span>}
             </span>
           </button>
@@ -210,8 +223,7 @@ function Members({
   )
 }
 
-export default function JobGroup({ sample, job, peers, lang, onJump }: Props) {
-  const group = groupAt(sample, job, peers)
+export default function JobGroup({ group, job, lang, onJump }: Props) {
   if (!group) return null
   const z = lang === 'zh'
   return (

@@ -1,0 +1,124 @@
+.mf-hardware h4 small {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.mf-buses {
+  display: grid;
+  gap: 1px;
+}
+.mf-bus-root,
+.mf-bus-bridge,
+.mf-bus-local,
+.mf-bus-leaf button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 11px var(--mono);
+  min-height: 23px;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+.mf-bus-root {
+  color: var(--teal);
+  font-weight: 600;
+}
+.mf-bus-local {
+  color: var(--muted);
+  margin: 5px 0 1px;
+}
+.mf-bus-bridge {
+  color: var(--secondary);
+}
+.mf-bus-leaf {
+  border-left: 1px solid var(--line);
+  position: relative;
+  padding: 0 0 0 12px;
+}
+.mf-bus-leaf:before {
+  content: '';
+  position: absolute;
+  left: 0;
+  width: 10px;
+  top: 50%;
+  border-top: 1px solid var(--line);
+}
+.mf-bus-leaf button {
+  text-align: left;
+  cursor: pointer;
+  padding: 0 4px;
+  width: 100%;
+  min-height: 27px;
+  border-radius: 5px;
+  color: var(--text);
+  font-size: 11px;
+  border: 0;
+  background: transparent;
+}
+.mf-bus-leaf button:hover {
+  background: var(--raised);
+  color: var(--teal);
+}
+.mf-bus-leaf button span {
+  margin-left: auto;
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mf-bus-leaf svg {
+  color: var(--muted);
+}
+.mf-fabric-button {
+  position: absolute;
+  left: 20px;
+  top: 62px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 16px;
+  color: var(--secondary);
+  background: var(--float);
+  border: 1px solid var(--float-border);
+  border-radius: 7px;
+  box-shadow: 0 2px 7px var(--float-shadow);
+  cursor: pointer;
+}
+.mf-fabric-button small {
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+  color: var(--muted);
+  font: 11px var(--mono);
+}
+.mf-fabric-button[aria-pressed='true'],
+.mf-fabric-button:hover {
+  background: var(--raised);
+  color: var(--teal);
+  border-color: var(--teal);
+}
+.mf-fabric-button[aria-pressed='true'] small {
+  color: var(--teal);
+}
+.legend.mf-fabric-legend span:nth-child(2) i {
+  background: #df9136;
+}
+.legend.mf-fabric-legend span:nth-child(3) i {
+  background: #669edf;
+  height: 2px;
+  width: 14px;
+}
+@media (max-height: 770px) {
+  .mf-fabric-button {
+    top: 55px;
+  }
+}
+@container (max-width:620px) {
+  .mf-fabric-button small {
+    display: none;
+  }
+}

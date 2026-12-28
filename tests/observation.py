@@ -474,7 +474,7 @@ class LogTests(unittest.TestCase):
 
     def test_bundle_only_exposes_public_parsers(self):
         names = {name for name in PARSER if not name.startswith("_")}
-        self.assertEqual(names, {"observation_args", "observation_line", "observation_log", "observation_series"})
+        self.assertEqual(names, {"observation_args", "observation_line", "observation_log", "observation_series", "observation_history"})
         if sys.version_info >= (3, 8):
             ast.parse(SOURCE.read_text(encoding="utf-8"), feature_version=(3, 6))
 
@@ -555,6 +555,33 @@ class SeriesTests(unittest.TestCase):
             repeated = b"[rank0] step 7\n[rank1] step 7\n"*1000
             self.assertEqual(parse_series(repeated,1,2),[dict(step=7)])
             self.assertEqual(len(calls),2)
+
+
+class OrderedEvents(unittest.TestCase):
+    def test_same_step_phases_dispatch_and_later_loss(self):
+        data = (b'[rank0] step=10 phase=forward layer_idx=3\n'
+                b'[rank1] step=10 phase=forward layer_idx=4\n'
+                b'{"event":"moe_dispatch","step":10,"rank":0,"peer_rank":1,"expert_id":7,"tokens":88}\n'
+                b'[rank0] step=10 phase=backward layer_idx=3\n'
+                b'[rank0] step=10 phase=optimizer\n'
+                b'[rank0] step=10 loss=1.2\n')
+        series, events = PARSER["observation_history"](data, 0, 2)
+        self.assertEqual(series, [dict(step=10,loss=1.2)])
+        self.assertEqual(events, [dict(step=10,phase="forward",activeLayer=3),
+                                  dict(step=10,route=dict(peer=1,expert=7,tokens=88)),
+                                  dict(step=10,phase="backward",activeLayer=3),
+                                  dict(step=10,phase="optimizer")])
+        self.assertEqual(PARSER["observation_history"](data)[1], [])
+
+    def test_event_bound_and_new_run(self):
+        rows = b''.join(("step=4 phase=forward layer_idx=%d\n" % i).encode() for i in range(46))
+        history = PARSER["observation_history"]
+        events = history(rows)[1]
+        self.assertEqual([e["activeLayer"] for e in events], list(range(14,46)))
+        self.assertFalse(history(rows+b"step=2 loss=1.2\n")[1])
+        self.assertFalse(history(rows+b"resuming training\nstep=6 loss=1.3\n")[1])
+        self.assertFalse(history(rows, 0, 4)[1])
+        self.assertFalse(history(b"step=2 phase=backward")[1])
 
 
 if __name__ == "__main__":

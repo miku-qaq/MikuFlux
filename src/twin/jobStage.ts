@@ -2,13 +2,14 @@ import * as T from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { GPU, Observation, RenderSettings } from '../types'
 import { disposeGraph, environment } from './geometry'
-import { buildPackage, gpuPackage, isHBM } from './package'
+import { buildPackage, gpuPackage, packageVariant } from './package'
 import { type Surface, studio } from './palette'
 import { jobLayers, jobResolution, processSM, recordedEvent } from './jobLayers'
 
 export interface JobFrame extends RenderSettings {
   gpu: GPU
   job: Observation
+  entry?: NonNullable<Observation['events']>[number]
   theme: Surface
 }
 export type JobView = 'iso' | 'front' | 'card'
@@ -33,7 +34,7 @@ export function jobStage(
   const camera = new T.OrthographicCamera(-3, 3, 3, -3, 0.1, 40)
   const startAngle = 0.53
   let current = initial,
-    event = recordedEvent(initial.job),
+    event = recordedEvent(initial.job, initial.entry),
     width = 0,
     height = 0,
     dpr = 0
@@ -75,8 +76,8 @@ export function jobStage(
   const hemi = new T.HemisphereLight(0xd0e2fa, 0x303541)
   const bounce = new T.DirectionalLight(0x9de8ff)
   bounce.position.set(-5, 1, 5)
-  let hbm = isHBM(current.gpu)
-  let chip = gpuPackage(buildPackage(hbm), current.gpu.index)
+  let variant = packageVariant(current.gpu)
+  let chip = gpuPackage(buildPackage(variant), current.gpu.index)
   scene.add(chip.root, stack.group, key, rim, hemi, fill, bounce)
 
   let raf = 0,
@@ -167,7 +168,7 @@ export function jobStage(
     const padY = mode === 'front' ? access : T.MathUtils.lerp(standard, access, spread)
     const label = tags[0].label
     const topPad =
-      event && (width < 640 || width < height * 1.5)
+      (event || current.entry?.route) && (width < 640 || width < height * 1.5)
         ? Math.max(padY, Math.min(height * 0.31, label.offsetTop + label.offsetHeight + 7))
         : padY
     const panel = holder.parentElement?.querySelector<HTMLElement>('.mf-js-history')
@@ -293,7 +294,7 @@ export function jobStage(
   function sync(next: JobFrame, view: JobView = 'iso', sheet = -1) {
     const old = current
     current = next
-    event = recordedEvent(next.job)
+    event = recordedEvent(next.job, next.entry)
     if (old.quality !== next.quality) {
       dpr = 0
       resize()
@@ -310,10 +311,11 @@ export function jobStage(
     }
     if (opening) last = performance.now()
     selected = sheet
-    if (hbm !== isHBM(next.gpu)) {
-      hbm = !hbm
+    const nextVariant = packageVariant(next.gpu)
+    if (variant !== nextVariant) {
+      variant = nextVariant
       disposeGraph(chip.root)
-      chip = gpuPackage(buildPackage(hbm), next.gpu.index)
+      chip = gpuPackage(buildPackage(variant), next.gpu.index)
       scene.add(chip.root)
       key.shadow.needsUpdate = true
       resetBeforeDraw = true

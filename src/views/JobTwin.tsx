@@ -5,7 +5,9 @@ import { Select } from '../ui'
 import type { Lang, Sample, Observation, Quality } from '../types'
 import { useTheme } from '../theme'
 import JobGroup from './JobGroup.tsx'
+import { destination, groupAt, type Group } from './jobGroup.ts'
 import StepHistory from './StepHistory.tsx'
+import JobLogPlayer, { useLogPlayer } from './JobLogPlayer'
 import JobScene from '../twin/JobScene'
 import { recentJob, stepRate, type Job, type Point } from './jobs'
 import './job-twin.css'
@@ -121,7 +123,7 @@ function LogEvents({ points, z, seek }: { points: Point[]; z: boolean; seek: Pro
   return (
     <div className="jt-events">
       <h4>
-        {z ? '阶段记录' : 'Logged phases'}
+        {z ? '阶段采样' : 'Phase samples'}
         <small>{z ? '近 60 秒 · 最新在前' : '60 s · latest first'}</small>
       </h4>
       <div>
@@ -223,7 +225,7 @@ function Details({
   seek,
   z,
   hints,
-  peers,
+  group,
   onJump,
   lang,
 }: {
@@ -232,7 +234,7 @@ function Details({
   jobs: Job[]
   choose: Props['choose']
   history: Sample[]
-  peers: Sample[]
+  group?: Group
   onJump: Props['onJump']
   lang: Lang
   seek: Props['seek']
@@ -370,7 +372,7 @@ function Details({
           )}
         </section>
       )}
-      <JobGroup {...{ sample, job, peers, lang, onJump }} />
+      <JobGroup {...{ group, job, lang, onJump }} />
       <DevicePeers {...{ jobs, job, choose, z }} />
       {params.length > 0 && (
         <section>
@@ -471,8 +473,8 @@ function Details({
         )}
         <p>
           {z
-            ? '日志只显示最近记录。完整的逐层时序需要算子追踪事件。'
-            : 'Logs show the last record. Full layer timing requires trace events.'}
+            ? '日志按写入顺序展示。逐层执行时间需要算子追踪事件。'
+            : 'Logs reflect write order. Layer timing requires trace events.'}
         </p>
       </section>
     </aside>
@@ -506,6 +508,15 @@ export default function JobTwin({
     if (row) choose(row)
   }
   const scope = job?.observation
+  const log = useLogPlayer(gap ? undefined : job)
+  const group = useMemo(
+    () => (!gap && job ? groupAt(sample, job, peers) : undefined),
+    [sample, gap, job, peers],
+  )
+  const target =
+    group?.state === 'joined' && log?.current.route
+      ? destination(group.members, group.rank, log.current.route.peer)
+      : undefined
   return (
     <div className="jt-root">
       <div className="jt-bar">
@@ -534,7 +545,7 @@ export default function JobTwin({
       </div>
       {job && scope ? (
         <div className="jt-body" data-gap={gap || undefined}>
-          <div className="jt-visual">
+          <div className="jt-visual" data-player={!!log}>
             <div className="jt-scene" aria-hidden={gap || undefined}>
               <JobScene
                 key={job.key}
@@ -544,6 +555,19 @@ export default function JobTwin({
                 seek={gap ? undefined : seek}
                 gpu={job.gpu}
                 job={scope}
+                entry={log?.current}
+                reviewing={log ? log.i !== log.last : false}
+                destination={
+                  target && {
+                    title: [
+                      z ? '查看目标进程' : 'View destination process',
+                      target.sample.host,
+                      device(target.job),
+                      'PID ' + target.job.process.pid,
+                    ].join(' · '),
+                    jump: () => onJump(target.sample, target.job),
+                  }
+                }
                 lang={lang}
                 theme={theme}
                 animate={animate && !gap}
@@ -551,6 +575,7 @@ export default function JobTwin({
                 {...{ quality, glow, shadows }}
               />
             </div>
+            {log && <JobLogPlayer log={log} z={z} />}
             <div className="jt-caption">
               <Cpu size={14} />
               <strong>{job.gpu.name}</strong>
@@ -578,7 +603,7 @@ export default function JobTwin({
               </span>
             </aside>
           ) : (
-            <Details {...{ sample, history, jobs, job, choose, z, seek, hints, peers, onJump, lang }} />
+            <Details {...{ sample, history, jobs, job, choose, z, seek, hints, group, onJump, lang }} />
           )}
         </div>
       ) : (

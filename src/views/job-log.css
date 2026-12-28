@@ -1,0 +1,206 @@
+.jlp {
+  container-type: inline-size;
+  font-size: 11px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  padding: 9px 15px 7px;
+  flex: none;
+  --record: var(--teal);
+}
+.jlp[data-phase='backward'],
+.jlp-strip [data-phase='backward'] {
+  --record: var(--blue);
+}
+.jlp[data-phase='optimizer'],
+.jlp-strip [data-phase='optimizer'] {
+  --record: var(--purple);
+}
+.jlp[data-phase='route'],
+.jlp-strip [data-phase='route'] {
+  --record: var(--gold);
+}
+.jlp-strip [data-phase='forward'] {
+  --record: var(--teal);
+}
+.jlp header,
+.jlp-label,
+.jlp-entry,
+.jlp-body,
+.jlp-controls,
+.jlp-strip {
+  display: flex;
+  align-items: center;
+}
+.jlp header {
+  gap: 13px;
+  white-space: nowrap;
+  padding: 0 2px;
+}
+.jlp-label {
+  gap: 5px;
+  color: var(--secondary);
+}
+.jlp-label svg {
+  color: var(--teal);
+}
+.jlp strong,
+.jlp output {
+  font: 550 11px var(--mono);
+  color: var(--text);
+}
+.jlp output {
+  margin-left: auto;
+  color: var(--secondary);
+}
+.jlp-entry {
+  font-variant-numeric: tabular-nums;
+  gap: 6px;
+  color: var(--secondary);
+  overflow: hidden;
+  min-width: 0;
+}
+.jlp-entry b,
+.jlp-entry svg {
+  color: var(--record);
+  font-weight: 600;
+}
+.jlp small {
+  margin-left: auto;
+  font-size: 10.5px;
+}
+.jlp small + output {
+  margin-left: 0;
+}
+.jlp-body {
+  gap: 10px;
+  margin-top: 4px;
+}
+.jlp-controls {
+  gap: 2px;
+}
+.jlp button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  color: var(--secondary);
+  border-radius: 5px;
+}
+.jlp button:hover:enabled {
+  color: var(--text);
+  background: var(--hover);
+}
+.jlp button:disabled {
+  opacity: 0.4;
+}
+.jlp button.jlp-play {
+  background: var(--active-bg);
+  color: var(--active-text);
+}
+.jlp-strip {
+  flex: 1;
+  height: 26px;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.jlp-strip span {
+  container: tick / inline-size;
+  position: relative;
+  display: grid;
+  align-items: center;
+  height: 100%;
+  flex: 1;
+  min-width: 0;
+  padding-inline: 1px;
+}
+.jlp-strip i {
+  display: block;
+  height: 9px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--record) 38%, var(--panel));
+  border-bottom: 1px solid color-mix(in srgb, var(--record) 70%, var(--panel));
+}
+.jlp-strip [data-new='true'] {
+  margin-left: min(4px, 0.42cqw);
+}
+.jlp-strip span:hover i {
+  background: color-mix(in srgb, var(--record) 67%, var(--panel));
+}
+.jlp-strip span[data-active='true'] i {
+  background: var(--record);
+  height: 14px;
+}
+.jlp-strip span[data-active='true']::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  border-top: 4px solid var(--record);
+  border-inline: 3px solid transparent;
+  transform: translateX(-50%);
+}
+.jlp button:focus-visible,
+.jlp-strip:focus-visible {
+  outline: 2px solid var(--teal);
+}
+@container (max-width:640px) {
+  .jlp header {
+    gap: 8px;
+  }
+  .jlp small {
+    display: none;
+  }
+  .jlp small + output {
+    margin-left: auto;
+  }
+}
+@container (max-width:450px) {
+  .jlp-label {
+    font-size: 0;
+    gap: 0;
+  }
+  .jlp-entry {
+    gap: 4px;
+  }
+  .jlp-body {
+    gap: 6px;
+  }
+  .jlp-strip [data-new='true'] {
+    margin-left: 0;
+  }
+}
+
+@container tick (min-width:59px) {
+  .jlp-strip span i,
+  .jlp-strip span[data-active='true'] i {
+    height: 21px;
+    text-align: center;
+    color: color-mix(in srgb, var(--record) 75%, var(--text));
+    background: color-mix(in srgb, var(--record) 12%, var(--panel));
+    border-bottom: none;
+    border-radius: 4px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font: 560 10.5px/21px var(--mono);
+  }
+  .jlp-strip span i::before {
+    content: attr(data-caption);
+  }
+  .jlp-strip span:hover i {
+    background: color-mix(in srgb, var(--record) 22%, var(--panel));
+  }
+  .jlp-strip span[data-active='true'] i {
+    box-shadow: inset 0 0 0 1.5px var(--record);
+    background: color-mix(in srgb, var(--record) 26%, var(--panel));
+    color: var(--text);
+  }
+  .jlp-strip span[data-active='true']::after {
+    display: none;
+  }
+}

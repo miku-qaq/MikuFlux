@@ -149,6 +149,41 @@ private func privacy(_ file: URL) throws {
     print("✓ SQLite host isolation, inclusive ranges, duplicate replacement, DEMO rejection and redaction including WAL")
 }
 
+private func eventHistory(_ file: URL) throws {
+    let events: [Row] = [["step": 3, "phase": "forward", "activeLayer": 0],
+                         ["step": 3, "route": ["peer":1, "tokens":33, "expert":2]],
+                         ["step": 3, "phase": "backward", "activeLayer": 1],
+                         ["step": 3, "phase": "optimizer"]]
+    let job: Row = ["started": 7, "output": "file", "scope": "owner", "logAt": epoch, "step": 3,
+                    "layers": 2, "world": 2, "rank": 0, "stepScope": "matched", "events": events]
+    func clean(_ patch: Row) -> [Row]? {
+        JobObservation.clean(job.merging(patch) { _,b in b }, remote: epoch)?["events"] as? [Row]
+    }
+    for patch: Row in [["output":"tty"], ["stepScope":"mismatch"], ["scope":"other"], ["step":2],
+                       ["events": events + [["step": 2, "phase":"forward"]]], ["layers": 1],
+                       ["phase":"forward"], ["events": Array(repeating: events[0], count: 33)],
+                       ["events":[["step": 3, "phase":"optimizer", "activeLayer": 0]]],
+                       ["events":[["step": 3, "phase":"optimizer", "path":secret]]],
+                       ["events":[["step": 3, "route": ["peer":2, "tokens":33, "expert":2]]]]] {
+        try check(clean(patch) == nil, "Accepted invalid phase history")
+    }
+    try check(clean(["phase":"optimizer"])?.count == 4 && clean(["step":4])?.count == 4,
+              "A scalar phase or later metric wrongly dropped ordered events")
+    do {
+        let db = try Store(url: file)
+        var frame = sample(epoch)
+        var processes = frame["processes"] as! [Row]
+        processes[0]["observation"] = JobObservation.clean(job, remote: epoch)
+        frame["processes"] = processes
+        try db.append(frame)
+    }
+    let reloaded = try rows(Store(url: file))[0]["processes"] as! [Row]
+    let saved = (reloaded[0]["observation"] as? Row)?["events"] as? [Row]
+    try check(saved?.compactMap { $0["phase"] as? String } == ["forward","backward","optimizer"] &&
+              (saved?[1]["route"] as? [String:Int])?["tokens"] == 33, "Changed phase order or lost dispatch")
+    print("✓ SQLite ordered phases, expert dispatch, repeated steps and invalid event rejection")
+}
+
 private func stepSeries(_ file: URL) throws {
     let curve: [Row] = [["step": 0, "loss": 2.125], ["step": 4, "lr": 0],
                         ["step": 8, "loss": 0, "lr": 2e-5]]
@@ -380,6 +415,7 @@ private func dayReplay(_ file: URL) throws {
             try privacy(file)
             try check(try timestamps(Store(url: file)) == [epoch, epoch + 1, epoch + 2, epoch + 4, epoch + 5], "Reopen lost rows")
             print("✓ Reopening an existing history")
+            try eventHistory(root.appendingPathComponent("events/data.sqlite"))
             try stepSeries(root.appendingPathComponent("series/data.sqlite"))
             try retention(root.appendingPathComponent("retention/data.sqlite"))
             try recordingWindows(root.appendingPathComponent("recordings/data.sqlite"))

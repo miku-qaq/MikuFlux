@@ -141,3 +141,17 @@
 .jg-pages button {
   padding: 4px;
 }
+
+.jg-phase {
+  color: var(--teal);
+  font: 520 10.5px var(--mono);
+}
+.jg-phase[data-phase='backward'] {
+  color: var(--blue);
+}
+.jg-phase[data-phase='optimizer'] {
+  color: var(--purple);
+}
+.jg-phase[data-phase='route'] {
+  color: var(--gold);
+}

@@ -47,9 +47,20 @@ export function checkDepth() {
     }
     // Five GPUs, long axis nearly vertical. The empty corners and distant
     // memory banks were intermittently replaced by large grey polygons.
-    wheel({ shiftKey: true, deltaX: (-320 * 0.006) / 0.0042, deltaY: -94 })
+    const portrait = { shiftKey: true, deltaX: (-320 * 0.006) / 0.0042, deltaY: -94 }
+    wheel(portrait)
+    for (const x of [-0.5, 0.5])
+      for (const z of [-0.5, 0.5]) {
+        const corner = new T.Vector3(x * model.grid.width, 0, z * model.grid.depth).project(view.camera())
+        if (Math.abs(corner.y) > 0.87 || Math.abs(corner.x) > 0.95)
+          throw Error('Rotated board extends into the toolbar or timeline')
+      }
+    view.change('reset', true)
     wheel({ deltaY: 135 })
     wheel({ deltaY: 135 })
+    const manual = view.distance
+    wheel(portrait)
+    if (Math.abs(manual - view.distance) > 1e-5) throw Error('Rotation reset manual zoom')
     const pixels = (order) => {
       for (const surface of surfaces) surface.renderOrder = order
       renderer.render(scene, view.camera())

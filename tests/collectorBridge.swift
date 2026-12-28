@@ -3,6 +3,60 @@ import Foundation
 
 private typealias Object = [String: Any]
 
+private func checkPciLocality() throws {
+    func validated(_ rows: [Object]) throws -> [Object] {
+        let body: Object = ["ts": 7, "source": "fixture", "gpus": rows]
+        let packet = ProbeWire.prefix + (try JSONSerialization.data(withJSONObject: body))
+        let sample = ProbeWire.sample(packet, host: "fixture", interval: 1, now: 11)!
+        precondition(JSONSerialization.isValidJSONObject(sample))
+        return sample["gpus"] as! [Object]
+    }
+    let chain = ["0000:00:1c.0", "0000:02:00.0"]
+    let first: Object = ["index": 4, "vendor": "NVIDIA", "name": "fixture", "util": 7,
+        "bus": "00000000:AF:00.0", "uuid": "GPU-A", "numa": 1, "numaSource": "sysfs",
+        "pciPath": chain, "sysfsPath": "private"]
+    let second: Object = ["index": 8, "vendor": "NVIDIA", "name": "fixture", "bus": "0000:00:07.0",
+        "uuid": "GPU-B", "numa": 0, "numaSource": "topo", "pciPath": [String]()]
+    let verified = try validated([first, second])
+    precondition(verified[0]["numa"] as? Int == 1 && verified[0]["numaSource"] as? String == "sysfs")
+    precondition(verified[0]["pciPath"] as? [String] == chain && verified[0]["sysfsPath"] == nil)
+    precondition(verified[1]["numa"] as? Int == 0 && verified[1]["numaSource"] as? String == "topo")
+    precondition(verified[1]["pciPath"] as? [String] == [])
+    for path in [["0000:00:1c.0", "0000:00:0d.0"], ["0000:02:00.0", "0000:02:00.0"],
+                 ["0000:af:01.0"], ["0000:af:00.0"], ["0000:00:07.0"], ["0001:00:01.0"],
+                 ["0000:00:0a.8"], ["0000:00:20.0"], ["0000:00:01.0\n"], ["private"],
+                 (0...16).map { String(format: "0000:%02x:00.0", $0) }] {
+        var bad = first
+        bad["pciPath"] = path
+        let rows = try validated([bad, second])
+        precondition(rows[0]["pciPath"] == nil && rows[0]["numa"] as? Int == 1)
+        precondition(rows[0]["util"] as? Int == 7 && rows[1]["pciPath"] as? [String] == [])
+    }
+    for value in [-1, 65536, true, 0.5, "1", NSNull()] as [Any] {
+        var bad = first
+        bad["numa"] = value
+        let row = try validated([bad])[0]
+        precondition(row["numa"] == nil && row["numaSource"] == nil && row["pciPath"] as? [String] == chain)
+    }
+    var bad = first
+    bad["numaSource"] = "private"
+    let untrusted = try validated([bad])[0]
+    precondition(untrusted["numa"] == nil && untrusted["numaSource"] == nil)
+    for (key, value) in [("bus", "0000:af:00.0"), ("uuid", "GPU-A")] {
+        var duplicate = second
+        duplicate[key] = value
+        let rows = try validated([first, duplicate])
+        precondition(rows.allSatisfy { $0["numa"] == nil && $0["pciPath"] == nil })
+    }
+    for (key, value) in [("vendor", "Ascend"), ("bus", "/sys/devices/fake"), ("bus", "a0000000:af:00.0")] {
+        var invalid = first
+        invalid[key] = value
+        let row = try validated([invalid])[0]
+        precondition(row["numa"] == nil && row["pciPath"] == nil && row["util"] as? Int == 7)
+    }
+    print("✓ NUMA provenance, direct PCI roots, ordered bridge chains and ambiguous endpoint rejection")
+}
+
 private func checkStepSeries(_ observed: Object, normalized: Object) {
     let clean = normalized["series"] as! [Object]
     precondition(clean.count == 3 && clean.compactMap { $0["step"] as? Int } == [0, 3, 7])
@@ -198,6 +252,7 @@ private final class Log {
         precondition(ProbeWire.sample(Data("banner".utf8), host: "x", interval: 1, now: 0) == nil)
         precondition(JSONSerialization.isValidJSONObject(sample))
         print("✓ Wire schema, host pinning, missing metrics, unsupported process mappings and malformed input")
+        try checkPciLocality()
 
         let hints: [Any] = ["pytorch", "pytorch-autograd", "pt_autograd_3", "pytorch\n", NSNull(), 1]
         var records: [Object] = hints.enumerated().map { index, hint in

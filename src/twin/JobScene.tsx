@@ -12,6 +12,7 @@ import {
   ChevronsUpDown,
   CircuitBoard,
   AlignJustify,
+  ArrowUpRight,
 } from 'lucide-react'
 import type { Lang, Sample } from '../types'
 import type { Job } from '../views/jobs'
@@ -24,21 +25,23 @@ import './jobScene.css'
 
 interface Props extends JobFrame {
   lang: Lang
+  reviewing?: boolean
+  destination?: { title: string; jump: () => void }
   task: Job
   history: Sample[]
   sample: Sample
   seek?: (ts: number) => void
 }
 
-export default function JobScene({ task, history, sample, seek, ...props }: Props) {
-  const { gpu, job, lang, theme } = props
+export default function JobScene({ task, history, sample, seek, destination, ...props }: Props) {
+  const { gpu, job, lang, theme, entry, reviewing } = props
   const z = lang === 'zh'
   const holder = useRef<HTMLDivElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const stage = useRef<ReturnType<typeof jobStage> | null>(null)
   const [failed, fail] = useState(false)
   const layers = layerCount(job.layers)
-  const event = recordedEvent(job)
+  const event = recordedEvent(job, entry)
   const recorded = event != null && event.sheet >= 0
   const stageName =
     event?.stage &&
@@ -70,8 +73,8 @@ export default function JobScene({ task, history, sample, seek, ...props }: Prop
   }, [layers, job.started])
   const detail = recorded
     ? z
-      ? '描边标出最近日志记录所在的层组，层号从 1 起算。金色表示手动选中。下方封装为整卡采样。'
-      : 'The rim marks the latest logged group, numbered from 1. Gold marks your selection. The package shows device metrics.'
+      ? '描边标出所示日志记录所在的层组，层号从 1 起算。金色表示手动选中。下方封装为整卡采样。'
+      : 'The rim marks the selected log entry’s layer group, numbered from 1. Gold marks your selection. The package shows device metrics.'
     : gpu.vendor === 'Ascend'
       ? z
         ? '上方是静态进程示意，下方封装表示整卡负载。'
@@ -106,6 +109,8 @@ export default function JobScene({ task, history, sample, seek, ...props }: Prop
   }, [
     gpu,
     job,
+    entry,
+    reviewing,
     theme,
     lang,
     props.animate,
@@ -126,7 +131,8 @@ export default function JobScene({ task, history, sample, seek, ...props }: Prop
       data-view={mode}
       data-expanded={opened}
       data-recorded-sheet={recorded ? event.sheet : undefined}
-      data-stage={event?.stage}
+      data-stage={event?.stage ?? (entry?.route ? 'route' : undefined)}
+      data-log-step={entry?.step}
     >
       <div className="mf-js-canvas" ref={holder} aria-label={detail} role="img" />
       {!layers && mode !== 'card' && seek && <JobHistory {...{ task, history, sample, seek, z }} />}
@@ -264,15 +270,45 @@ export default function JobScene({ task, history, sample, seek, ...props }: Prop
           {gpu.vendor === 'Ascend' ? (z ? '进程活动' : 'Activity') : z ? '进程 SM' : 'Process SM'}
           <strong data-off={sm == null}>{fmt(sm, '%')}</strong>
         </div>
+        {entry?.route && (
+          <div className="mf-js-dispatch">
+            <header>
+              MoE · {z ? '专家派发' : 'Dispatch'}
+              <span>Step {entry.step}</span>
+            </header>
+            <div>
+              <b>R{job.rank}</b>
+              <div className="mf-js-lane">
+                <span>
+                  {entry.route.tokens} {entry.route.tokens === 1 ? 'token' : 'tokens'}
+                </span>
+                <svg aria-hidden viewBox="0 0 60 8" preserveAspectRatio="none">
+                  <path d="M1 4H58 M53 1L58 4 53 7" stroke="currentColor" fill="none" />
+                </svg>
+              </div>
+              <button
+                type="button"
+                disabled={!destination}
+                title={destination?.title}
+                aria-label={destination?.title}
+                onClick={destination?.jump}
+                data-rank={entry.route.peer}
+              >
+                R{entry.route.peer} · E{entry.route.expert}
+                {destination && <ArrowUpRight size={11} />}
+              </button>
+            </div>
+          </div>
+        )}
         {event && (
           <button
             className="mf-js-event"
             type="button"
             disabled={!recorded || sheets <= 1 || failed}
             title={
-              (z ? '最近日志记录' : 'Last log entry') +
+              (z ? '日志记录' : 'Log entry') +
               ' · Step ' +
-              job.step +
+              (entry?.step ?? job.step) +
               (event.ordinal
                 ? (z ? ' · 零基层索引 ' : ' · Zero-based layer index ') + (event.ordinal - 1)
                 : '') +
@@ -280,7 +316,7 @@ export default function JobScene({ task, history, sample, seek, ...props }: Prop
             }
             onClick={() => inspect(event.sheet)}
           >
-            <span>{z ? '最近记录' : 'Logged'}</span>
+            <span>{reviewing ? (z ? '回看' : 'Review') : z ? '最近记录' : 'Logged'}</span>
             {note}
             {recorded && sheets > 1 && !failed && <ChevronRight size={12} />}
           </button>

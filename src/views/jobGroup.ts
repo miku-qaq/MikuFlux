@@ -36,7 +36,7 @@ export interface RankProgress {
   spread?: number
 }
 
-type Group = Rank & { dispatch?: Dispatch } & (
+export type Group = Rank & { dispatch?: Dispatch } & (
     | { state: 'unlinked' | 'conflict' }
     | { state: 'joined'; members: RankLane[]; seen: number; hosts: number; progress: RankProgress }
   )
@@ -183,6 +183,14 @@ function contemporaries(current: Sample, peers: Sample[]) {
   return [current, ...rows.values()]
 }
 
+// An explicit destination Rank can still own multiple devices. Resolve
+// a jump only after grouping and only when the destination is unambiguous.
+export function destination(members: RankLane[], source: number, peer: number) {
+  if (source === peer) return
+  const targets = members.filter((m) => m.rank === peer)
+  if (targets.length === 1) return targets[0]
+}
+
 // Only an explicit run identifier can link workers. Inconsistent declarations
 // veto that link even if they came from a different host or a second GPU.
 export function groupAt(sample: Sample, job: Job, peers: Sample[]): Group | undefined {
@@ -241,11 +249,9 @@ export function groupAt(sample: Sample, job: Job, peers: Sample[]): Group | unde
     }
   }
   members.sort((a, b) => a.rank - b.rank || a.job.gpu.index - b.job.gpu.index)
-  if (dispatch && dispatch.peer !== dispatch.source) {
-    // A single process may use several devices. A peer rank alone cannot
-    // identify which one received the dispatch in that case.
-    const targets = members.filter((m) => m.rank === dispatch.peer)
-    if (targets.length === 1) dispatch.target = targets[0]
+  if (dispatch) {
+    const target = destination(members, dispatch.source, dispatch.peer)
+    if (target) dispatch.target = target
   }
   return {
     ...chosen,

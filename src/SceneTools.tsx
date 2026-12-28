@@ -9,12 +9,17 @@ import {
   Minus,
   CircleHelp,
   Waypoints,
+  GitFork,
 } from 'lucide-react'
 import { scenarios, type Scenario } from './demo'
 import { Icon, Select } from './ui'
 import Workload from './Workload'
 import type { Lang, CameraAction, Sample } from './types'
+import type { Hardware } from './twin/hardware'
 type Props = {
+  routes?: Hardware
+  fabric: boolean
+  toggleFabric: () => void
   lang: Lang
   scenario: Scenario
   setScenario: (v: Scenario) => void
@@ -40,6 +45,9 @@ type Props = {
   help: (v: boolean) => void
 }
 export default function SceneTools({
+  routes,
+  fabric,
+  toggleFabric,
   lang,
   scenario,
   demo,
@@ -137,6 +145,31 @@ export default function SceneTools({
           </div>
         )}
       </div>
+      {!!routes?.roots.size && !focused && (
+        <button
+          className="mf-fabric-button"
+          type="button"
+          aria-pressed={fabric}
+          onClick={toggleFabric}
+          title={
+            z
+              ? '切换系统报告的 PCIe 路径，位置为示意'
+              : 'Toggle OS-reported PCIe paths with schematic placement'
+          }
+        >
+          <GitFork size={13} />
+          {z ? 'PCIe 结构' : 'PCIe paths'}
+          <small>
+            {fabric
+              ? z
+                ? '返回负载'
+                : 'Back to activity'
+              : (routes.nodes.size ? 'NUMA × ' + routes.nodes.size + ' · ' : '') +
+                (z ? '根总线 ' : 'Roots ') +
+                routes.roots.size}
+          </small>
+        </button>
+      )}
       {demo && sample && <div className="phase">{sample.phase}</div>}
       {canView && (
         <div className="zoom">
@@ -144,27 +177,46 @@ export default function SceneTools({
           <Icon icon={Minus} label={z ? '缩小' : 'Zoom out'} onClick={() => angle('out')} />
         </div>
       )}
-      <div className="legend">
-        <span>
-          <i />
-          {z ? '计算' : 'Compute'}
-        </span>
-        <span>
-          <i />
-          {z ? '显存' : 'Memory'}
-        </span>
-        <span>
-          <i />
-          PCIe
-        </span>
-        <span>
-          <i />
-          NVLink
-        </span>
-        <span>
-          <i />
-          {z ? '网络' : 'Network'}
-        </span>
+      <div className={'legend' + (fabric ? ' mf-fabric-legend' : '')}>
+        {fabric ? (
+          <>
+            <span>
+              <i />
+              {z ? '根总线' : 'Root bus'}
+            </span>
+            <span>
+              <i />
+              {z ? '上游桥' : 'Bridge'}
+            </span>
+            <span>
+              <i />
+              {z ? 'PCIe 路径' : 'PCIe path'}
+            </span>
+          </>
+        ) : (
+          <>
+            <span>
+              <i />
+              {z ? '计算' : 'Compute'}
+            </span>
+            <span>
+              <i />
+              {z ? '显存' : 'Memory'}
+            </span>
+            <span>
+              <i />
+              PCIe
+            </span>
+            <span>
+              <i />
+              NVLink
+            </span>
+            <span>
+              <i />
+              {z ? '网络' : 'Network'}
+            </span>
+          </>
+        )}
         <Icon
           icon={CircleHelp}
           label={z ? '数据说明' : 'Data semantics'}
@@ -173,12 +225,31 @@ export default function SceneTools({
         />
         <div className="spacer" />
         {!demo && sample && <small className="source-inline">{sample.source}</small>}
-        <small>{z ? '逻辑拓扑' : 'Logical topology'}</small>
+        <small>
+          {fabric
+            ? z
+              ? '连接关系 · 不表示流量'
+              : 'Paths · no rates'
+            : routes?.measured
+              ? z
+                ? '拓扑实测 · 卡位示意'
+                : 'Reported topology · schematic'
+              : z
+                ? '逻辑拓扑'
+                : 'Logical topology'}
+        </small>
         <small className="fps">{fps ? fps + ' FPS' : ''}</small>
       </div>
       {hint && (
         <div className="guide" onClick={() => help(false)}>
           <b>{z ? '图例与数据来源' : 'Legend & sources'}</b>
+          {routes?.measured && (
+            <p>
+              {z
+                ? '设备按 NUMA 亲和性与上游 PCI 桥排序。N 表示 NUMA，后面是总线地址。切换 PCIe 结构后，亮线标示选中卡的访问路径。槽位、距离和 CPU 图标仅示意，不能推断服务器实体布局。'
+                : 'Ordered by NUMA affinity and PCI ancestry. N is the NUMA node. The PCIe layer highlights selected paths. Slots, distances and the CPU symbol are illustrative.'}
+            </p>
+          )}
           <p>
             {z
               ? '利用率映射到芯片亮度，显存容量映射到蓝色填充。实际计算位置未知。'

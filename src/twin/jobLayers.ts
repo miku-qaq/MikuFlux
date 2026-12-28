@@ -19,8 +19,9 @@ export function processSM(gpu: GPU, sm?: number) {
 }
 // A log entry is a record, not a signal to advance the layer every frame.
 // Resolve the inverse of sheetRange's uneven partition from a zero-based ID.
-export function recordedEvent(job: Observation) {
-  const { scope, step, logAt, activeLayer, phase } = job
+export function recordedEvent(job: Observation, entry?: NonNullable<Observation['events']>[number]) {
+  const { scope, logAt } = job
+  const { step, activeLayer, phase } = entry ?? job
   if (
     scope !== 'owner' ||
     job.stepScope === 'mismatch' ||
@@ -278,7 +279,7 @@ export function jobLayers() {
       p.material = i === selected ? accent : i === 0 && selected < 0 ? top : body
       // A small fixed tab makes even a deeply buried recorded rim legible.
       // Only the user's selection can be fully extracted.
-      const pull = i === selected ? 1.38 * spread : reported && n > 1 ? 0.17 : 0
+      const pull = i === selected ? 1.38 * spread : reported && n > 1 ? 0.28 : 0
       p.position.x = -pull * Math.cos(angle)
       p.position.z = pull * Math.sin(angle)
       p.position.y = high - i * spacing

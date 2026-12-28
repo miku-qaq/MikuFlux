@@ -1,5 +1,6 @@
 """MikuFlux's read-only, in-memory SSH probe. Python >=3.6, no installer."""
 import csv
+from collections import Counter
 import hashlib
 import itertools
 import json
@@ -22,7 +23,7 @@ GIB = MIB * 1024
 # import its local source. Never look for a parser package on a monitored host.
 if __name__ != "__main__" and "observation_args" not in globals():
     try:
-        from observation import observation_args, observation_log, observation_series
+        from observation import observation_args, observation_log, observation_history
     except ImportError:
         pass
 
@@ -206,7 +207,7 @@ class LogReading(dict):
     __slots__ = ("cursor",)
 
 
-def log_snapshot(data, meta, rank, world, previous=None):
+def log_snapshot(data, meta, rank, world, previous=None, run_id=None):
     """Read progress as before. A curve requires a second, contiguous read.
 
     The first observation may include a previous run in an append-only file.
@@ -215,7 +216,7 @@ def log_snapshot(data, meta, rank, world, previous=None):
     """
     if b"\0" in data or meta.st_mtime_ns <= 0:
         return {}
-    identity = (meta.st_dev, meta.st_ino, rank, world)
+    identity = (meta.st_dev, meta.st_ino, rank, world, run_id)
     size = meta.st_size
     base = size - len(data)
     boundary = size if not data or data.endswith(b"\n") else None
@@ -232,20 +233,22 @@ def log_snapshot(data, meta, rank, world, previous=None):
                     boundary = base + end + 1
     first = data.find(b"\n") + 1 if base else 0
     complete = data[:data.rfind(b"\n") + 1]
-    values = LogReading(observation_log(complete[first:], rank, world) if complete else {})
+    values = LogReading(observation_log(complete[first:], rank, world, run_id) if complete else {})
     values.cursor = (identity, size, meta.st_mtime_ns, hashlib.sha256(data[-128:]).digest(), boundary)
     if "step" in values:
         values["logAt"] = meta.st_mtime_ns // 1_000_000
         if boundary is not None and boundary < size and values.get("stepScope") != "mismatch":
-            points = observation_series(complete[max(first, boundary-base):], rank, world)
+            points, events = observation_history(complete[max(first, boundary-base):], rank, world, run_id)
             last = {key: values[key] for key in ("step", "loss", "lr") if key in values}
-            if (len(points) >= 2 and points[-1] == last and
-                    (rank is None or values.get("stepScope") == "matched")):
-                values["series"] = points
+            if points and points[-1] == last and (rank is None or values.get("stepScope") == "matched"):
+                if len(points) >= 2:
+                    values["series"] = points
+                if events:
+                    values["events"] = events
     return values
 
 
-def _output(folder, number, uid, rank=None, world=None, previous=None):
+def _output(folder, number, uid, rank=None, world=None, previous=None, run_id=None):
     path = "fd/%d" % number
     meta = os.stat(path, dir_fd=folder)
     if stat.S_ISFIFO(meta.st_mode):
@@ -283,7 +286,7 @@ def _output(folder, number, uid, rank=None, world=None, previous=None):
         if (not _regular_log(after, uid) or len(data) != size or before.st_mtime_ns != after.st_mtime_ns
                 or before.st_size != after.st_size or not os.path.samestat(os.stat(path, dir_fd=folder), before)):
             return "file", {}
-        return "file", log_snapshot(data, before, rank, world, previous)
+        return "file", log_snapshot(data, before, rank, world, previous, run_id)
     finally:
         os.close(fd)
 
@@ -311,7 +314,7 @@ def owner_observation(pid, started, previous=None):
                     return {}
                 try:
                     kind, values = _output(folder, number, uid, result.get("rank"), result.get("world"),
-                                           (previous or {}).get(number))
+                                           (previous or {}).get(number), result.get("runId"))
                     outputs.add(kind)
                     if isinstance(values, LogReading):
                         cursors[number] = values.cursor
@@ -330,6 +333,9 @@ def owner_observation(pid, started, previous=None):
             result.update(latest)
             if result.get("activeLayer", -1) >= result.get("layers", 65536):
                 result.pop("activeLayer", None)
+            for event in result.get("events", ()):
+                if event.get("activeLayer", -1) >= result.get("layers", 65536):
+                    event.pop("activeLayer", None)
             result["output"] = next((x for x in ("file", "pipe", "tty") if x in outputs), "unavailable")
             reading = LogReading(result)
             reading.cursor = cursors
@@ -725,7 +731,12 @@ class SystemProvider:
 
 
 def parse_topology(text):
-    columns, rows = {}, {}
+    return topology_details(text)[0]
+
+
+def topology_details(text):
+    columns, rows, affinities = {}, {}, {}
+    affinity_column = field_count = None
     # Some driver versions underline the header even without a pseudo-terminal.
     clean = re.sub(r"\x1b\[[0-9;]*m", "", text or "")
     for row in clean.splitlines():
@@ -738,21 +749,40 @@ def parse_topology(text):
                 if re.fullmatch(r"GPU\d+", name):
                     index = int(name[3:])
                     if index in columns:
-                        return []
+                        return [], {}
                     columns[index] = i
+            # Only exact header shapes establish a NUMA Affinity column.
+            # The trailing GPU NUMA ID (if any) is a different property.
+            size = next((i for i, label in enumerate(values)
+                         if not re.fullmatch(r"(?:GPU|NIC)[0-9]+", label)), len(values))
+            suffix = " ".join(values[size:])
+            if (len(set(values[:size])) == size and
+                    suffix in ("CPU Affinity NUMA Affinity", "CPU Affinity NUMA Affinity GPU NUMA ID")):
+                affinity_column = size + 2
+                field_count = size + (4 if suffix.endswith(" ID") else 3)
             continue
         index = int(values[0][3:])
         if index not in columns:
             continue
         if index in rows or value_at(values, columns[index]) != "X":
             rows[index] = {}
+            affinities.pop(index, None)
             continue
+        if (len(values) == field_count and
+                values[1:affinity_column - 1].count("X") == 1 and
+                all(re.fullmatch(r"X|NV[1-9][0-9]*|PIX|PXB|PHB|NODE|SYS|SOC|N/A", cell)
+                    for cell in values[1:affinity_column - 1]) and
+                re.fullmatch(r"N/A|[0-9]+(?:-[0-9]+)?(?:,[0-9]+(?:-[0-9]+)?)*", values[affinity_column - 1]) and
+                re.fullmatch(r"[0-9]{1,5}", values[affinity_column]) and
+                int(values[affinity_column]) <= 65535):
+            affinities[index] = int(values[affinity_column])
         rows[index] = {peer: values[i] for peer, i in columns.items()
                        if i < len(values) and re.fullmatch(r"NV[1-9]\d*|PIX|PXB|PHB|NODE|SYS|SOC", values[i])}
     # A truncated, shifted or asymmetric matrix cannot establish the link.
-    return [{"from": index, "to": peer, "kind": kind}
-            for index, row in rows.items() for peer, kind in row.items()
-            if peer > index and rows.get(peer, {}).get(index) == kind]
+    links = [{"from": index, "to": peer, "kind": kind}
+             for index, row in rows.items() for peer, kind in row.items()
+             if peer > index and rows.get(peer, {}).get(index) == kind]
+    return links, affinities
 
 
 def parse_dmon(text):
@@ -816,6 +846,80 @@ def pci_id(bus):
     if m:
         return tuple(int(item, 16) for item in m.groups())
     return None
+
+
+def _pci_bdf(bus):
+    # NVIDIA tools may report the domain as eight hexadecimal digits.
+    if isinstance(bus, str) and re.fullmatch(r"(?:0000)?[0-9A-Fa-f]{4}:[0-9A-Fa-f]{2}:[01][0-9A-Fa-f]\.[0-7]", bus):
+        return bus[-12:].lower()
+
+
+def pci_locality(bus, sysfs="/sys"):
+    """Read one NVIDIA endpoint. No system paths leave the probe."""
+    bdf = _pci_bdf(bus)
+    if not bdf:
+        return {}
+    try:
+        root = os.path.realpath(sysfs)
+        link = os.path.join(root, "bus", "pci", "devices", bdf)
+        path = os.path.realpath(link)
+        if not path.startswith(os.path.join(root, "devices", "")) or os.path.basename(path) != bdf:
+            return {}
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if (_proc_bytes(fd, "vendor", 16).strip() != b"0x10de" or
+                    not re.fullmatch(rb"0x(?:03[0-9a-f]{2}|1200)[0-9a-f]{2}", _proc_bytes(fd, "class", 16).strip())):
+                return {}
+            result = {}
+            try:
+                node = _proc_bytes(fd, "numa_node", 16).strip()
+                if re.fullmatch(rb"[0-9]{1,5}", node) and int(node) <= 65535:
+                    result["numa"] = int(node)
+            except OSError:
+                pass
+            # Include all upstream PCI functions up to a confirmed root bus.
+            # A partial chain must never look like a direct attachment.
+            parents = os.path.dirname(path).split(os.sep)
+            chain, seen = [], {bdf[:7]}
+            while parents and len(chain) < 16:
+                parent = _pci_bdf(parents[-1])
+                if not parent or parent[:4] != bdf[:4] or parent[:7] in seen:
+                    break
+                parents.pop()
+                seen.add(parent[:7])
+                chain.append(parent)
+            if parents and parents[-1] == "pci" + (chain[-1] if chain else bdf)[:7]:
+                result["pciPath"] = list(reversed(chain))
+            if os.path.samestat(os.fstat(fd), os.stat(link)):
+                return result
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+    return {}
+
+
+def gpu_localities(devices, affinities):
+    addresses = Counter(_pci_bdf(g["bus"]) for g in devices)
+    uuids = Counter(g["uuid"] for g in devices if g["uuid"])
+    result = {}
+    for gpu in devices:
+        bdf = _pci_bdf(gpu["bus"])
+        if not bdf or addresses[bdf] != 1 or uuids[gpu["uuid"]] > 1:
+            continue
+        index = gpu["index"]
+        entry = pci_locality(bdf)
+        if any(parent in addresses for parent in entry.get("pciPath", ())):
+            del entry["pciPath"]
+        if "numa" in entry:
+            if index in affinities and entry["numa"] != affinities[index]:
+                del entry["numa"]
+            else:
+                entry["numaSource"] = "sysfs"
+        elif index in affinities:
+            entry.update(numa=affinities[index], numaSource="topo")
+        result[index] = entry
+    return result
 
 
 class NVLink:
@@ -1073,6 +1177,7 @@ class NvidiaProvider(DeviceProvider):
         self.smi, self.nvml, self.query = smi, nvml, None
         self.source = getattr(nvml, "source", "NVML") if nvml else "nvidia-smi"
         self.topology, self.nvlink, self.identity = [], NVLink(), None
+        self.localities = {}
         self.next_dmon, self.next_topology = 0, 0
         self.next_nvml, self.next_probe = 0, 0
         self.process_query, self.next_process_probe = 0, 0
@@ -1192,12 +1297,11 @@ class NvidiaProvider(DeviceProvider):
         if not devices or conflict:
             self.identity = None
             return devices, processes, []
-        if not self.smi:
-            return devices, processes, []
-        identity = [(g["index"], g["uuid"], pci_id(g["bus"]) or g["bus"]) for g in devices]
+        identity = [(g["index"], g["uuid"], _pci_bdf(g["bus"]) or g["bus"]) for g in devices]
         now = time.monotonic()
         if identity != self.identity or now >= self.next_topology:
-            refreshed = parse_topology(run("nvidia-smi", "topo", "-m"))
+            refreshed, affinities = topology_details(run("nvidia-smi", "topo", "-m") if self.smi else None)
+            self.localities = gpu_localities(devices, affinities)
             indices = {g["index"] for g in devices}
             refreshed = [link for link in refreshed if link["from"] in indices and link["to"] in indices]
             if identity != self.identity or self.topology != refreshed:
@@ -1205,6 +1309,10 @@ class NvidiaProvider(DeviceProvider):
                 self.next_dmon = 0
             self.topology = refreshed
             self.identity, self.next_topology = identity, now + 60
+        for gpu in devices:
+            gpu.update(self.localities.get(gpu["index"], {}))
+        if not self.smi:
+            return devices, processes, []
         if any(g["rx"] is None or g["tx"] is None for g in devices) and now >= self.next_dmon:
             traffic = parse_dmon(run("nvidia-smi", "dmon", "-s", "t", "-c", "1"))
             if not traffic or not any(x is not None for pair in traffic.values() for x in pair):
@@ -1368,6 +1476,7 @@ def main():
             if len(payload) > 1_000_000 and processes:
                 for row in processes:
                     row.get("observation", {}).pop("series", None)
+                    row.get("observation", {}).pop("events", None)
                 payload = json.dumps(frame, allow_nan=False, separators=(",", ":"))
             if len(payload) > 1_000_000 and processes:
                 for row in processes:

@@ -33,6 +33,12 @@ export interface Observation {
   step?: number
   stepScope?: 'matched' | 'mismatch' // explicit log rank compared with this worker
   series?: { step: number; loss?: number; lr?: number }[] // log order, no hardware timestamps
+  events?: {
+    step: number
+    phase?: 'forward' | 'backward' | 'optimizer'
+    activeLayer?: number
+    route?: { expert: number; peer: number; tokens: number }
+  }[] // observed log order only, without kernel timestamps
   total?: number
   loss?: number
   lr?: number
@@ -70,6 +76,9 @@ export interface GPU {
   nvTx: Num
   ecc: Num
   bus?: string | null
+  numa?: number
+  numaSource?: 'sysfs' | 'topo'
+  pciPath?: string[] // upstream bridge BDFs, root first. Empty means root bus, absent means unknown.
   pcie?: string | null
   mig?: string | null
 }
@@ -135,6 +144,7 @@ export interface PhaseMark {
   progress: number
 }
 export interface TwinProps {
+  fabric?: boolean
   phaseMark?: PhaseMark
   theme: 'light' | 'dark'
   lang: Lang

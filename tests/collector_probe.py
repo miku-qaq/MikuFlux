@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import stat
 import sys
+import tempfile
 import threading
 from types import SimpleNamespace as Record
 import unittest
@@ -221,6 +222,125 @@ class NvidiaTests(unittest.TestCase):
         measure(45, mapping)
         self.assertIsNone(devices[0]["nvTx"])
         self.assertIsNone(link.get("forward"))
+
+
+class LocalityTests(unittest.TestCase):
+    @contextmanager
+    def pci_tree(self, ancestors="pci0000:00/0000:00:1c.0/0000:02:00.0",
+                 endpoint="0000:af:00.0", node="0"):
+        with tempfile.TemporaryDirectory() as tmp:
+            sysfs = Path(tmp)
+            path = sysfs / "devices" / ancestors / endpoint
+            path.mkdir(parents=True)
+            (path / "vendor").write_text("0x10de\n")
+            (path / "class").write_text("0x030200\n")
+            (path / "numa_node").write_text(node + "\n")
+            devices = sysfs / "bus/pci/devices"
+            devices.mkdir(parents=True)
+            (devices / endpoint).symlink_to(path)
+            yield sysfs, path
+
+    def test_pci_root_order_and_address_normalization(self):
+        with self.pci_tree() as (sysfs, path):
+            self.assertEqual(probe.pci_locality("00000000:AF:00.0", sysfs),
+                             {"numa": 0, "pciPath": ["0000:00:1c.0", "0000:02:00.0"]})
+            (path / "numa_node").unlink()
+            self.assertEqual(probe.pci_locality("0000:af:00.0", sysfs),
+                             {"pciPath": ["0000:00:1c.0", "0000:02:00.0"]})
+        with self.pci_tree("pci0000:af", node="-1") as (sysfs, _):
+            self.assertEqual(probe.pci_locality("0000:af:00.0", sysfs), {"pciPath": []})
+
+    def test_unknown_pci_parent_does_not_invent_a_direct_attachment(self):
+        for parents in ("masked", "pci0000:00", "pci0000:00/0001:00:00.0",
+                        "pci0000:af/0000:af:1b.0", "pci0000:00/0000:00:21.0",
+                        "pci0000:00/" + "/".join("0000:%02x:00.0" % i for i in range(17))):
+            with self.pci_tree(parents, node="1") as (sysfs, _):
+                self.assertEqual(probe.pci_locality("0000:af:00.0", sysfs), {"numa": 1})
+
+    def test_missing_invalid_and_replaced_pci_endpoints(self):
+        with patch.object(probe.os.path, "realpath") as lookup:
+            for bus in ("", "../0000:af:00.0", "f0000000:af:00.0", "0000:af:20.0", "0000:af:00.8", None):
+                self.assertEqual(probe.pci_locality(bus), {})
+            lookup.assert_not_called()
+        with self.pci_tree() as (sysfs, path):
+            bdf = path.name
+            with patch.object(probe.os, "open", side_effect=PermissionError()):
+                self.assertEqual(probe.pci_locality(bdf, sysfs), {})
+            with patch.object(probe.os.path, "samestat", return_value=False):
+                self.assertEqual(probe.pci_locality(bdf, sysfs), {})
+            for node in ("1.5", "-1", "65536", "1\n3", "2" * 25):
+                (path / "numa_node").write_text(node)
+                self.assertNotIn("numa", probe.pci_locality(bdf, sysfs))
+            (path / "class").write_text("0x040300\n")
+            self.assertEqual(probe.pci_locality(bdf, sysfs), {})
+            (path / "class").write_text("0x030000\n")
+            (path / "vendor").write_text("0x1234\n")
+            self.assertEqual(probe.pci_locality(bdf, sysfs), {})
+            (path / "vendor").write_text("0x10de\n")
+            alias = sysfs / "bus/pci/devices/0000:01:00.0"
+            alias.symlink_to(path)
+            self.assertEqual(probe.pci_locality(alias.name, sysfs), {})
+
+    def test_affinity_columns_are_distinct_from_cpu_masks_and_gpu_numa_id(self):
+        header = "GPU0 NIC0 GPU2 CPU Affinity NUMA Affinity GPU NUMA ID\n"
+        row = "GPU0 X PIX SYS 0-15,32-47 0 N/A"
+        other = "\nGPU2 SYS PHB X 16-31,48-63 1 88"
+        links, nodes = probe.topology_details(header + row + other)
+        self.assertEqual(links, [{"from": 0, "to": 2, "kind": "SYS"}])
+        self.assertEqual(nodes, {0: 0, 2: 1})
+        self.assertEqual(probe.topology_details("GPU0 CPU Affinity NUMA Affinity\nGPU0 X N/A 2")[1], {0: 2})
+        for invalid in ("0-15", "0-15 3", "0-15 N/A 1", "0-15 0-1 N/A", "0-15 -1 N/A",
+                        "0-15 65536 1", "0-15 3 N/A extra", "0-15 0,1 2"):
+            self.assertEqual(probe.topology_details(header + "GPU0 X PIX SYS " + invalid + other)[1], {2: 1})
+        for text in (header + row + "\n" + row, header + row.replace("PIX", "X"),
+                     header + row.replace("X", "PIX"), header.replace("NIC0", "GPU0") + row,
+                     header.replace("NUMA Affinity", "Other") + row):
+            self.assertEqual(probe.topology_details(text)[1], {})
+
+    def test_locality_uses_verified_identity_and_conflicting_affinity_is_unknown(self):
+        card = probe.parse_gpu(GPU_ROW, probe.BASE)[0]
+        with patch.object(probe, "pci_locality", side_effect=lambda _: {"numa": 1, "pciPath": []}) as read:
+            for duplicate in (dict(card, index=9, uuid="different", bus="0000:02:00.0"),
+                              dict(card, index=9, bus="0000:03:00.0")):
+                self.assertEqual(probe.gpu_localities([card, duplicate], {2: 0, 9: 0}), {})
+            read.assert_not_called()
+            self.assertEqual(probe.gpu_localities([card], {2: 0}), {2: {"pciPath": []}})
+            self.assertEqual(probe.gpu_localities([card], {2: 1}),
+                             {2: {"numa": 1, "numaSource": "sysfs", "pciPath": []}})
+        with patch.object(probe, "pci_locality", return_value={}):
+            self.assertEqual(probe.gpu_localities([card], {2: 0}), {2: {"numa": 0, "numaSource": "topo"}})
+
+    def test_topology_refresh_and_identity_change(self):
+        card = probe.parse_gpu(FULL_ROW, probe.QUERIES[0])[0]
+        provider = probe.NvidiaProvider(False, None)
+        with patch.object(provider, "inventory", side_effect=lambda: ([dict(card)], [], False, True)), \
+             patch.object(probe.time, "monotonic", return_value=5) as clock, \
+             patch.object(probe, "pci_locality", side_effect=[{"numa": 0}, {}, {"numa": 1}, {"pciPath": []}]) as read, \
+             patch.object(probe, "run") as command:
+            self.assertEqual(provider.sample()[0][0]["numa"], 0)
+            clock.return_value = 64
+            self.assertEqual(provider.sample()[0][0]["numa"], 0)
+            self.assertEqual(read.call_count, 1)
+            clock.return_value = 65
+            self.assertNotIn("numa", provider.sample()[0][0])
+            card["uuid"] = "GPU-new"
+            self.assertEqual(provider.sample()[0][0]["numa"], 1)
+            card["bus"] = "0000:03:00.0"
+            self.assertEqual(provider.sample()[0][0]["pciPath"], [])
+            self.assertEqual(read.call_count, 4)
+            command.assert_not_called()
+
+    def test_provider_falls_back_to_topo_affinity_with_root_bus(self):
+        card = probe.parse_gpu(FULL_ROW, probe.QUERIES[0])[0]
+        card.update(rx=0, tx=0)
+        provider = probe.NvidiaProvider(True, None)
+        matrix = "GPU2 CPU Affinity NUMA Affinity GPU NUMA ID\nGPU2 X 0-15 0 N/A"
+        with patch.object(provider, "inventory", return_value=([card], [], False, True)), \
+             patch.object(probe, "pci_locality", return_value={"pciPath": []}), \
+             patch.object(probe, "run", return_value=matrix) as command:
+            gpu = provider.sample()[0][0]
+            self.assertEqual((gpu["numa"], gpu["numaSource"], gpu["pciPath"]), (0, "topo", []))
+            self.assertEqual(command.call_args_list.count(call("nvidia-smi", "topo", "-m")), 1)
 
 
 class InventoryTests(unittest.TestCase):
@@ -853,7 +973,7 @@ class ObservationTests(unittest.TestCase):
             self.assertEqual(result,dict(launcher="Megatron",family="GPT",layers=32,
                                          output="file",step=11,logAt=180,loss=1.2))
             data.assert_called_once_with(9,"cmdline",16384)
-            self.assertEqual(output.call_args_list, [call(9,1,self.uid,None,None,None),call(9,2,self.uid,None,None,None)])
+            self.assertEqual(output.call_args_list, [call(9,1,self.uid,None,None,None,None),call(9,2,self.uid,None,None,None,None)])
             verify.side_effect = [True,True,True,False]
             output.side_effect = [("pipe",{}),("tty",{})]
             self.assertEqual(probe.owner_observation(42,111), {})
@@ -876,7 +996,7 @@ class ObservationTests(unittest.TestCase):
                 row = probe.observation_log(text, 1)
                 output.side_effect = [("pipe",{}),("file",dict(row, logAt=180))]
                 result = probe.owner_observation(42,111)
-                self.assertEqual(output.call_args, call(9,2,self.uid,1,2,None))
+                self.assertEqual(output.call_args, call(9,2,self.uid,1,2,None,result["runId"]))
                 self.assertEqual(result.get("phase"), phase)
                 self.assertEqual(result.get("activeLayer"), layer)
                 self.assertTrue(result["config"] is True)
@@ -952,6 +1072,27 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(foreign["stepScope"], "mismatch")
         self.assertNotIn("series", foreign)
 
+    def test_log_order_distinguishes_identical_steps_across_jobs_and_restart(self):
+        def snapshot(data, previous, run=None):
+            return probe.log_snapshot(data, self.meta(size=len(data)), 0, 2, getattr(previous, "cursor", None), run)
+
+        old = b'{"rank":0,"step":4,"phase":"forward","run_id":"old-run000001"}\n'
+        new = b'{"rank":0,"step":4,"phase":"backward","rdzv_id":"new-run000002"}\n'
+        start = snapshot(b"", None)
+        latest = snapshot(old + new, start)
+        self.assertEqual(latest["events"], [dict(step=4, phase="backward")])
+        self.assertNotIn("run00000", json.dumps(latest))
+        for end in (b"[rank0] starting training\n", b'{"step":5,"event":"training_start"}\n'):
+            self.assertEqual(snapshot(old + new + end, latest), {})
+        cli = b"python\0train.py\0--rank=0\0--world_size=2\0--run-id=old-run000001\0"
+        marker = probe.observation_args(cli)["runId"]
+        baseline = snapshot(b"", None, marker)
+        self.assertEqual(snapshot(old + new, baseline, marker), {})
+        self.assertEqual(snapshot(old, baseline, marker)["events"], [dict(step=4, phase="forward")])
+        same_job = old + b"[rank0] step=4 rdzv_id=old-run000001 phase=backward\n"
+        self.assertEqual(len(snapshot(same_job, baseline, marker)["events"]), 2)
+        self.assertNotIn("events", snapshot(same_job, start, marker))
+
     def test_log_growth_keeps_only_complete_bounded_tail(self):
         baseline = b"a"*33000 + b"\n"
         points = b"".join(("step %d | loss: %d\n" % (i, i)).encode() for i in range(40))
@@ -963,10 +1104,10 @@ class ObservationTests(unittest.TestCase):
         key = 42, 111
         initial = b"step=0 | loss=5\n"
         data = initial
-        def output(folder, number, uid, rank, world, previous):
+        def output(folder, number, uid, rank, world, previous, run_id):
             if number == 2:
                 return "pipe", {}
-            return "file", probe.log_snapshot(data, self.meta(size=len(data)), rank, world, previous)
+            return "file", probe.log_snapshot(data, self.meta(size=len(data)), rank, world, previous, run_id)
         with patch.object(probe.os, "open", return_value=9), patch.object(probe.os, "close"), \
              patch.object(probe, "_same_owner", return_value=True), \
              patch.object(probe, "_proc_bytes", return_value=self.ARGS), \

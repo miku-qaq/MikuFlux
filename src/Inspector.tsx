@@ -1,3 +1,4 @@
+import { HardwareTree } from './twin/HardwareTree'
 import { useId, type ReactNode } from 'react'
 import {
   Activity,
@@ -281,6 +282,7 @@ export default function Inspector({
                     )}
                   </div>
                 </section>
+                <HardwareTree sample={s} zh={z} choose={select} device={g.index} />
                 <section className="plots">
                   <div className="metric">
                     <span>
@@ -418,6 +420,7 @@ export default function Inspector({
                     </button>
                   ))}
                 </section>
+                <HardwareTree sample={s} zh={z} choose={select} />
                 <NodeStats s={s} z={z} />
               </>
             )}

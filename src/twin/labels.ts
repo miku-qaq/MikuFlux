@@ -1,4 +1,5 @@
 import * as T from 'three'
+import type { Endpoint } from './hardware'
 import type { GPU, Host, PhaseMark } from '../types'
 import { summary } from '../model'
 import { studio, type Surface } from './palette'
@@ -68,6 +69,7 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
     processes = 0,
     peer?: string,
     phase?: PhaseMark['phase'],
+    endpoint?: Endpoint,
   ) {
     const palette = studio[theme].label
     selected = active
@@ -123,6 +125,11 @@ export function createLabel(container: HTMLElement, onSelect: (focus: boolean) =
               ? '反向传播'
               : '优化器更新'
           : phase
+      if (endpoint)
+        note =
+          [endpoint.node != null ? 'N' + endpoint.node : '', endpoint.bus?.replace(/^0000:/, '')]
+            .filter(Boolean)
+            .join('  ·  ') || (zh ? '路径未知' : 'Unknown path')
       const pressure = item.memUsed !== null && item.memTotal && item.memUsed / item.memTotal > 0.94
       color =
         item.util === null
@@ -233,6 +240,7 @@ export function projectLabels(
   focused: boolean,
   cluster: boolean,
   hasPeers = false,
+  hasHardware = false,
 ) {
   const project = (p: T.Vector3) => {
     const v = p.clone().project(camera)
@@ -240,7 +248,7 @@ export function projectLabels(
   }
   const occupied: Box[] = [
     { x: width - 61, y: height - 120, w: 61, h: 78 },
-    { x: 14, y: 54, w: 118, h: 23 },
+    { x: 14, y: 54, w: hasHardware ? 220 : 118, h: hasHardware ? 40 : 23 },
   ]
   if (hasPeers) occupied.push({ x: 18, y: height - 86, w: Math.min(330, width - 88), h: 36 })
   const points = labels
@@ -254,15 +262,35 @@ export function projectLabels(
       const sz = Math.sign(tag.anchor.z)
       const small = labels.length < 5
       const vx = small ? sx * 1.53 : 0
-      const vz = sz === 0 ? -1.25 : sz * 1.23
+      const vz = sz === 0 ? -1.32 : sz * 1.42
       const target = project(tag.anchor.clone().add(new T.Vector3(vx, -0.18, vz)))
-      return { tag, x, y, z, dx, dy, target }
+      // At oblique angles a chip behind the selected one can project
+      // underneath its badge. Reserve the visible package, not just the die.
+      const hull = []
+      if (!cluster && !focused && labels.length <= 8)
+        for (const i of [-1, 1])
+          for (const j of [-1, 1])
+            for (const h of [0.03, 0.55])
+              hull.push(project(new T.Vector3(tag.anchor.x + 1.775 * i, h, tag.anchor.z + 1.48 * j)))
+      const xs = hull.map((p) => p.x),
+        ys = hull.map((p) => p.y)
+      const bounds =
+        hull.length && hull.every((p) => p.z >= -1 && p.z <= 1)
+          ? {
+              x: Math.min(...xs),
+              y: Math.min(...ys),
+              w: Math.max(...xs) - Math.min(...xs),
+              h: Math.max(...ys) - Math.min(...ys),
+            }
+          : undefined
+      return { tag, x, y, z, dx, dy, target, bounds }
     })
     .sort((a, b) => Number(b.tag.selected) - Number(a.tag.selected) || a.z - b.z)
   for (const { x, y, dx, dy } of points) {
     occupied.push({ x: x - 0.84 * dx, y: y - dy, w: 1.68 * dx, h: dy * 2 })
   }
-  for (const { tag, x, y, z, dx, dy, target } of points) {
+  const faces = points.flatMap((p) => (p.bounds ? [p.bounds] : []))
+  for (const { tag, x, y, z, dx, dy, target, bounds } of points) {
     if (z >= 1 || z <= -1 || x < 0 || x > width || y < 0 || y > height || (focused && !tag.selected)) {
       tag.hide()
       continue
@@ -272,6 +300,35 @@ export function projectLabels(
     const topLimit = cluster || h === 25 ? 54 : 64
     const side = x < width / 2 ? -1 : 1,
       vertical = y < height / 2 ? -1 : 1
+    if (bounds) {
+      // Anchor labels along the nearest clear edge when there is room.
+      // If an interior device has no free edge, keep the compact fallback.
+      const options: { box: Box; tx: number; ty: number; cost: number }[] = []
+      const add = (px: number, py: number, tx: number, ty: number) => {
+        const box = {
+          x: Math.max(9, Math.min(width - w - 9, px)),
+          y: Math.max(topLimit, Math.min(height - h - 47, py)),
+          w,
+          h,
+        }
+        if ([...faces, ...occupied].some((b) => hit(box, b, 4))) return
+        options.push({ box, tx, ty, cost: Math.hypot(x - box.x - w / 2, y - box.y - h / 2) })
+      }
+      for (const sign of [side, -side]) {
+        const tx = x + sign * dx * 0.95
+        const ty = y + sign * dy * 0.95
+        for (const off of [0, -1, 1]) {
+          add(sign < 0 ? bounds.x - 18 - w : bounds.x + bounds.w + 18, y - h / 2 + off * (h + 7), tx, y)
+          add(x - w / 2 + off * w * 0.55, sign < 0 ? bounds.y - 17 - h : bounds.y + bounds.h + 17, x, ty)
+        }
+      }
+      const best = options.sort((a, b) => a.cost - b.cost)[0]
+      if (best) {
+        tag.place(best.box.x, best.box.y, best.tx, best.ty)
+        occupied.push(best.box)
+        continue
+      }
+    }
     if (!focused && !cluster) {
       const horiz = target.x - x,
         vert = target.y - y

@@ -118,6 +118,66 @@ test('combined recording strips identifying metadata and remote extras without m
   assert.equal(block.samples[0].gpus[0].util, 0)
 })
 
+test('recorded PCI paths and NUMA provenance survive JSON without changing older samples', () => {
+  const row = sample()
+  const chain = ['0000:00:1b.0', '0000:02:00.0']
+  Object.assign(row.gpus[0], { numa: 0, numaSource: 'sysfs', pciPath: chain, sysfs: 'private-path' })
+  Object.assign(row.gpus[1], { bus: '0000:00:10.0', numa: 1, numaSource: 'topo', pciPath: [] })
+  const block = exportHardware([row, sample(1000)], host, us, us + 1000000)!
+  const text = JSON.stringify(block)
+  assert.ok(!text.includes('private-'))
+  const [first, next] = readHardware(JSON.parse(text))!
+  assert.deepEqual(first.gpus[0].pciPath, chain)
+  assert.equal(first.gpus[0].numa, 0)
+  assert.equal(first.gpus[0].numaSource, 'sysfs')
+  assert.deepEqual(first.gpus[1].pciPath, [])
+  assert.equal(first.gpus[1].numa, 1)
+  assert.equal(first.gpus[1].numaSource, 'topo')
+  assert.deepEqual(next.gpus, sample().gpus)
+  const reopened = readHardware(block)!
+  reopened[0].gpus[0].pciPath!.pop()
+  assert.deepEqual(block.samples[0].gpus[0].pciPath, chain)
+  chain.length = 0
+  assert.equal(block.samples[0].gpus[0].pciPath!.length, 2)
+})
+
+test('combined hardware rejects malformed NUMA sources, duplicate endpoints and conflicting PCI paths', () => {
+  const frame = capture().samples[0]
+  const first = frame.gpus[0]
+  const other = { ...frame.gpus[1], bus: '0000:00:07.0' }
+  const path = ['0000:00:1b.0', '0000:02:00.0']
+  const withCards = (a: object, b: object = other) => ({
+    version: 1,
+    samples: [{ ...frame, gpus: [{ ...first, ...a }, b] }],
+  })
+  for (const patch of [
+    { numa: 0 },
+    { numaSource: 'sysfs' },
+    { numa: 1, numaSource: 'other' },
+    { bus: null, numa: 1, numaSource: 'topo' },
+    { bus: null, pciPath: [] },
+    { bus: '00000000:00:07.0', pciPath: [] },
+    { bus: '00000000:00:07.0' },
+    { pciPath: null },
+    { pciPath: '0000:00:1b.0' },
+    { pciPath: ['/private/devices'] },
+    { pciPath: [null] },
+    { pciPath: ['0000:00:07.0'] },
+    { pciPath: ['0001:00:07.0'] },
+    { pciPath: ['0000:0a:00.0'] },
+    { pciPath: ['0000:00:0A.0'] },
+    { pciPath: ['0000:00:01.0', '0000:00:02.0'] },
+    { pciPath: Array.from({ length: 17 }, (_, i) => '0000:' + (i + 30) + ':01.0') },
+  ])
+    invalid(withCards(patch))
+  for (const numa of [null, -1, '0', true, 1.5, 65536]) invalid(withCards({ numa, numaSource: 'sysfs' }))
+  invalid(withCards({ pciPath: path }, { ...other, bus: '0000:0b:00.0', pciPath: ['0000:00:1a.0', path[1]] }))
+  const row = sample()
+  Object.assign(row.gpus[0], { pciPath: ['private-data'], numa: 3, numaSource: 'private-source' })
+  const block = exportHardware([row], host, us, us)!
+  assert.deepEqual(readHardware(block)![0].gpus, sample().gpus)
+})
+
 test('select the requested host by remote milliseconds with one immediately preceding, unexpired frame', () => {
   const rows = [
     sample(-1500, { interval: 2 }),

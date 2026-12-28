@@ -31,7 +31,8 @@ const fragmentShader = /* glsl */ `
     float wedge=1.-smoothstep(.055+.68*head,.116+.68*head,d);
     float pulse=packet*wedge;
     float shape=localBus * (1.-smoothstep(.035,.167,d)) * tail;
-    float k=step(.0001,density);
+    // A few background bytes should not look like a saturated PCIe transfer.
+    float k=smoothstep(.0,.135,density);
     vec3 hue=mix(tint,vec3(.23,.77,1.),localBus*float(!forward)*.67);
     vec3 trough=mix(vec3(.15,.21,.26),hue,.09+.84*k);
     vec3 beam=mix(hue,vec3(.94,.965,1.),.69);

@@ -61,6 +61,45 @@ enum JobObservation {
         return ["expert": expert, "peer": peer, "tokens": tokens]
     }
 
+    // Ordered log evidence, without synthetic timestamps or assumptions about
+    // how many forward/backward passes a worker performs per optimizer step.
+    private static func logEvents(_ row: Object, job: Object, step: Int, layers: Int) -> [Object]? {
+        guard let items = row["events"] as? [Any], (1...32).contains(items.count) else { return nil }
+        if row["rank"] != nil || row["world"] != nil || row["runId"] != nil || row["stepScope"] != nil {
+            guard job["rank"] != nil, job["stepScope"] as? String == "matched" else { return nil }
+        }
+        func index(_ value: Any?) -> Int? {
+            guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                  !CFNumberIsFloatType(n), let i = Int(exactly: n), i >= 0 else { return nil }
+            return i
+        }
+        var result = [Object]()
+        var previous = 0
+        for item in items {
+            guard let point = item as? Object, let i = index(point["step"]),
+                  previous <= i, i <= step else { return nil }
+            var entry: Object = ["step": i]
+            if let phase = point["phase"] as? String, ["forward", "backward", "optimizer"].contains(phase) {
+                entry["phase"] = phase
+                if let layer = index(point["activeLayer"]), phase != "optimizer", layer < layers {
+                    entry["activeLayer"] = layer
+                }
+            } else if let world = job["world"] as? Int, let route = dispatch(point["route"], world: world) {
+                entry["route"] = route
+            } else { return nil }
+            guard entry.count == point.count else { return nil }
+            previous = i
+            result.append(entry)
+        }
+        if row["phase"] != nil || row["route"] != nil {
+            guard let last = result.last, previous == step, job["phase"] != nil || job["route"] != nil,
+                  last["phase"] as? String == job["phase"] as? String,
+                  last["activeLayer"] as? Int == job["activeLayer"] as? Int,
+                  last["route"] as? [String:Int] == job["route"] as? [String:Int] else { return nil }
+        }
+        return result
+    }
+
     static func clean(_ value: Any?, remote: Int, hints: Bool = true, elapsed: Double? = nil) -> Object? {
         guard let row = value as? Object else { return nil }
         func amount(_ key: String, _ max: Double) -> Double? {
@@ -124,6 +163,9 @@ enum JobObservation {
                         let count = integer("layers", max: 65536) ?? 65536
                         job["activeLayer"] = integer("activeLayer", max: count - 1, min: 0)
                     }
+                }
+                if row["events"] != nil {
+                    job["events"] = logEvents(row, job: job, step: step, layers: integer("layers", max: 65536) ?? 65536)
                 }
             }
         }

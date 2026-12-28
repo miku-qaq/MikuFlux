@@ -11,7 +11,7 @@ export type FrameChange = { source: T.Vector3; target: T.Vector3; ratio: number 
 // The PCB mask and the memory displays sit only 0.001 above their supports.
 // A fixed 0.05 near plane loses that separation at normal five-card distances.
 // Project a conservative box onto the camera axis, including the soft contact
-// shadow (1.26 × 1.17 of the footprint) and the top of the rack.
+// shadow (1.26 × 1.17 of the footprint) and the raised PCI route markers.
 export function fitDepth(
   cam: T.PerspectiveCamera | T.OrthographicCamera,
   grid: { width: number; depth: number },
@@ -19,10 +19,10 @@ export function fitDepth(
   cam.updateMatrixWorld()
   const m = cam.matrixWorldInverse.elements
   const center = -m[14] // Depth of the world origin, even after panning.
-  const extent = 0.75 * (Math.abs(m[2]) * grid.width + Math.abs(m[10]) * grid.depth) + 1.25 * Math.abs(m[6])
+  const extent = 0.75 * (Math.abs(m[2]) * grid.width + Math.abs(m[10]) * grid.depth) + 1.75 * Math.abs(m[6])
   // When zooming over a large board the eye can be inside its footprint.
   // Even the lowest ray cannot reach the top of the scene before this depth.
-  const above = cam instanceof T.PerspectiveCamera ? (cam.position.y - 1.25) / (1 + half) : 0
+  const above = cam instanceof T.PerspectiveCamera ? (cam.position.y - 1.75) / (1 + half) : 0
   cam.near = Math.max(0.05, center - extent, above)
   cam.far = Math.max(cam.near + 1, center + extent)
   cam.updateProjectionMatrix()
@@ -47,6 +47,7 @@ export function rig(
     dirty = true,
     dragging = false
   let preset: CameraAction = 'reset'
+  let fitRotation = true
   let pointer: number | undefined,
     lastX = 0,
     lastY = 0,
@@ -108,6 +109,14 @@ export function rig(
     }
     return { d, offset: right.multiplyScalar(dx).addScaledVector(up, dy) }
   }
+  // Rotating a wide board upright changes its projected height. Keep the
+  // whole board visible until the user deliberately pans or zooms.
+  function frameAngle() {
+    if (!fitRotation || props().focused || props().cluster || preset === 'focus') return
+    const { d, offset } = bounds(goal.az, goal.elevation, false)
+    goal.distance = d
+    goal.center.copy(offset)
+  }
   function fly(duration: number, frame?: FrameChange) {
     if (frame) {
       current.center.sub(frame.source).multiplyScalar(frame.ratio).add(frame.target)
@@ -136,8 +145,10 @@ export function rig(
     const focus = preset === 'focus' || action === 'focus'
     if (!resizing) flight = undefined
     if (action === 'in' || action === 'out') {
+      fitRotation = false
       goal.distance = T.MathUtils.clamp(goal.distance * (action === 'in' ? 0.805 : 1.241), 3.3, 300)
     } else {
+      fitRotation = true
       preset = action
       const i = p.sample?.gpus.findIndex((g) => g.index === p.selected) ?? -1
       const slot =
@@ -163,7 +174,10 @@ export function rig(
     change(props().focused ? 'focus' : preset, instant && !flight, true)
   }
   function update(seconds: number, orbit: boolean) {
-    if (orbit && pointer === undefined && !flight) goal.az += seconds * 0.139
+    if (orbit && pointer === undefined && !flight) {
+      goal.az += seconds * 0.139
+      frameAngle()
+    }
     const motion = props().settings.reduced ? 1 : 1 - Math.exp(-seconds * (pointer === undefined ? 9 : 31))
     const moving =
       dirty ||
@@ -231,12 +245,14 @@ export function rig(
     if (!dragging) return
     if (flight) settle()
     if (pan) {
+      fitRotation = false
       const { right, up } = axes(goal.az, goal.elevation),
         step = (goal.distance * 2 * half) / height
       goal.center.addScaledVector(right, -dx * step).addScaledVector(up, dy * step)
     } else {
       goal.az -= dx * 0.006
       goal.elevation = T.MathUtils.clamp(goal.elevation + dy * 0.006, 0.085, 1.5707)
+      frameAngle()
     }
     wake()
   }
@@ -249,7 +265,9 @@ export function rig(
     if (e.shiftKey || (!e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 0.65)) {
       goal.az += e.deltaX * 0.0042
       goal.elevation = T.MathUtils.clamp(goal.elevation - e.deltaY * 0.003, 0.085, 1.5707)
+      frameAngle()
     } else {
+      fitRotation = false
       const factor = e.ctrlKey ? 0.011 : e.deltaMode === 1 ? 0.04 : 0.0018
       goal.distance = T.MathUtils.clamp(
         goal.distance * Math.exp(T.MathUtils.clamp(e.deltaY * factor, -0.42, 0.42)),
