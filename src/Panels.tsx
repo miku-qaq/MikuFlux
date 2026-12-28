@@ -16,6 +16,7 @@ import { modelName } from './deviceNames'
 import { fmt, gib, online, percent, rate, stamp, summary } from './model'
 import { canConnect, connectionLabel, Icon, Meter, Select, statusText, Toggle } from './ui'
 import { connectionHelp } from './connectionHelp'
+import { ConnectionBar, ConnectionPreferences, type ConnectionControls } from './ConnectionControls'
 import { defaults, message, type Alarm, type Rules } from './alerts'
 import { native, send } from './desktop'
 import { initialAppearance, type Appearance } from './theme'
@@ -60,7 +61,14 @@ export function Preferences({
   count,
   setCount,
   demo,
-}: { count: number; setCount: (v: number) => void; close: () => void; demo: boolean } & Edit) {
+  connections,
+}: {
+  count: number
+  setCount: (v: number) => void
+  close: () => void
+  demo: boolean
+  connections: ConnectionControls
+} & Edit) {
   const z = cfg.lang === 'zh'
   const dialog = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
@@ -144,6 +152,7 @@ export function Preferences({
             <Toggle label={z ? a : b} value={cfg[k]} onChange={(v) => change({ [k]: v })} />
           </Field>
         ))}
+        {native && !demo && <ConnectionPreferences connections={connections} lang={cfg.lang} />}
         {!demo && (
           <Field label={z ? '识别本账号的模型参数与训练日志' : 'Read my model flags and training logs'}>
             <Toggle
@@ -293,16 +302,19 @@ export function Overview({
   pick,
   connect,
   demo,
+  connections,
 }: {
   hosts: Host[]
   lang: Lang
   pick: (n: string) => void
   connect: (n: string, on: boolean) => void
   demo: boolean
+  connections: ConnectionControls
 }) {
   const z = lang === 'zh',
     live = hosts.filter(online),
-    gpus = live.flatMap((h) => h.sample!.gpus)
+    gpus = live.flatMap((h) => h.sample!.gpus),
+    queued = new Set(connections.queued)
   return (
     <div className="overview">
       <h3>
@@ -312,42 +324,40 @@ export function Overview({
           {live.length} / {hosts.length} {z ? '在线' : 'online'} · {deviceCount(gpus)}
         </small>
       </h3>
-      {!demo && !live.length && (
+      {!demo && native && hosts.length > 0 && <ConnectionBar {...{ connections, lang }} />}
+      {!demo && (!native || !hosts.length) && (
         <p className="connect-guide">
           {!native
             ? z
               ? '请打开桌面版使用 SSH。'
               : 'Use the desktop app for SSH.'
-            : !hosts.length
-              ? z
-                ? '未发现可用主机。请先在 ~/.ssh/config 中添加 Host 别名。'
-                : 'Add a Host alias in ~/.ssh/config.'
-              : z
-                ? '选择训练服务器，点击「连接」打开实时数字孪生。仅在本机记录采样。'
-                : 'Connect to a training host to open its live digital twin. Samples stay on this Mac.'}
+            : z
+              ? '未发现可用主机。请先在 ~/.ssh/config 中添加 Host 别名。'
+              : 'Add a Host alias in ~/.ssh/config.'}
         </p>
       )}
       {hosts.map((h) => {
-        const s = h.sample,
+        const waiting = !demo && queued.has(h.name),
+          s = h.sample,
           data = summary(s),
           cpu = modelName(s?.system?.cpuModel),
           missing = z ? '型号未采集' : 'Model unavailable'
         return (
           <section key={h.name}>
             <header>
-              <button onClick={() => pick(h.name)}>
+              <button className="mf-connection-host" title={h.name} onClick={() => pick(h.name)}>
                 <Server size={16} />
-                {h.name}
+                <b>{h.name}</b>
                 <ChevronRight size={14} />
               </button>
               <span>
                 <i className={'dot ' + h.status} />
-                {statusText(h.status, lang)}
+                {waiting ? (z ? '排队中' : 'Queued') : statusText(h.status, lang)}
               </span>
               {s && <time>{stamp(s.ts)}</time>}
               {!demo && (
-                <button className="pill" onClick={() => connect(h.name, canConnect(h))}>
-                  {connectionLabel(h, lang)}
+                <button className="pill" onClick={() => connect(h.name, !waiting && canConnect(h))}>
+                  {waiting ? (z ? '取消排队' : 'Cancel queued') : connectionLabel(h, lang)}
                 </button>
               )}
             </header>

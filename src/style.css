@@ -384,6 +384,13 @@ nav button small {
   font-weight: 550;
   flex: none;
 }
+.servers-title .quick-restore {
+  margin: 0 2px -4px auto;
+  padding: 4px 6px;
+  font-size: 11px;
+  color: var(--teal);
+  white-space: nowrap;
+}
 .servers-title .icon {
   margin-bottom: -6px;
 }

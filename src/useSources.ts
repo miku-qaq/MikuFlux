@@ -3,6 +3,8 @@ import { demoSample, servers, type Scenario } from './demo'
 import { message, Watcher, type Alarm, type Rules } from './alerts'
 import { send, type Event, type Clip, type MenuNavigation } from './desktop'
 import { append, merge, nearestBefore } from './model'
+import { ConnectionQueue, type ConnectionMode } from './connectionQueue'
+import type { ConnectionControls } from './ConnectionControls'
 import type { Lang, Host, Sample } from './types'
 
 interface Options {
@@ -15,6 +17,8 @@ interface Options {
   host: string
   archiveEnd?: number
   clip?: Clip
+  hours: number
+  onBatch: () => void
   recent: (host: string, ts: number) => void
   range: number
   rules: Rules
@@ -50,30 +54,93 @@ export function useSources(options: Options) {
   const [loading, setLoading] = useState(false)
   const watchers = useRef(new Map<string, Watcher>())
   const pending = useRef<{ id: number; rows: Sample[]; clip?: Clip }>({ id: 0, rows: [] })
-  const connected = useRef(new Set<string>())
-  function connect(name: string, on = true) {
-    watchers.current.delete(name)
-    if (on) connected.current.add(name)
-    else connected.current.delete(name)
-    send(on ? 'connect' : 'disconnect', {
-      host: name,
-      interval,
-      ...(on ? { jobHints: options.jobHints } : {}),
+  const [plan] = useState(() => new ConnectionQueue())
+  const [summary, setSummary] = useState(() => plan.state())
+
+  function transition(names: string[], status: 'offline' | 'connecting') {
+    if (!names.length) return
+    setFleet((old) => {
+      const next = { ...old }
+      for (const name of names) {
+        if (!Object.hasOwn(old, name)) continue
+        next[name] = {
+          ...old[name],
+          status,
+          error: undefined,
+          reason: undefined,
+          retrying: false,
+          sample: undefined,
+        }
+      }
+      return next
     })
-    setFleet((old) => ({
-      ...old,
-      [name]: {
-        ...old[name],
-        status: on ? 'connecting' : 'offline',
-        error: undefined,
-        reason: undefined,
-        sample: undefined,
-      },
-    }))
   }
+
+  function request(name: string) {
+    watchers.current.delete(name)
+    const { interval, jobHints } = opts.current
+    send('connect', { host: name, interval, jobHints })
+  }
+
+  function pump() {
+    if (!opts.current.demo) for (const name of plan.take()) request(name)
+    setSummary(plan.state())
+  }
+
+  function batch(mode: ConnectionMode) {
+    if (opts.current.demo) return false
+    const names = plan.begin(mode)
+    if (!names.length) return false
+    opts.current.onBatch()
+    transition(names, 'connecting')
+    pump()
+    return true
+  }
+
+  function cancel() {
+    const { started, queued } = plan.cancel()
+    for (const host of started) {
+      watchers.current.delete(host)
+      send('disconnect', { host, preserveMemory: plan.remembers(host) })
+    }
+    transition([...started, ...queued], 'offline')
+    setSummary(plan.state())
+  }
+
+  function connect(name: string, on = true) {
+    if (on) {
+      if (opts.current.demo || !plan.manual(name)) return
+      request(name)
+    } else {
+      watchers.current.delete(name)
+      const saved = plan.remembers(name)
+      if (plan.stop(name)) send('disconnect', { host: name })
+      else if (saved) send('forgetHost', { host: name })
+    }
+    transition([name], on ? 'connecting' : 'offline')
+    pump()
+  }
+
+  const connections: ConnectionControls = {
+    ...summary,
+    start: batch,
+    cancel,
+    forget(host) {
+      if (plan.forget(host)) transition([host], 'offline')
+      send('forgetHost', { host })
+      setSummary(plan.state())
+    },
+    setAutoReconnect(enabled) {
+      plan.autoReconnect = enabled
+      send('autoReconnect', { enabled })
+      setSummary(plan.state())
+    },
+  }
+
   useEffect(() => {
     if (!demo) return
-    for (const name of connected.current) connect(name, false)
+    cancel()
+    for (const name of plan.requested) connect(name, false)
     setMock(initDemo(opts.current))
     const id = setInterval(() => {
       const now = Date.now()
@@ -92,7 +159,10 @@ export function useSources(options: Options) {
     return () => clearInterval(id)
   }, [demo, scenario, count, interval])
   useEffect(() => {
-    if (!demo) for (const name of connected.current) connect(name)
+    if (demo) return
+    const active = [...plan.requested]
+    for (const name of active) request(name)
+    transition(active, 'connecting')
   }, [interval, options.jobHints])
   useEffect(() => {
     let active = true
@@ -120,21 +190,33 @@ export function useSources(options: Options) {
           window.dispatchEvent(new CustomEvent('mf-training', { detail: e }))
           break
         case 'recent':
-          if (!o.demo && !connected.current.size) o.recent(e.host, e.ts)
+          if (!o.demo && plan.initialized && !plan.requested.size) o.recent(e.host, e.ts)
           break
-        case 'aliases':
+        case 'aliases': {
+          const first = !plan.initialized
+          plan.configure(e.aliases, e.remembered, e.autoReconnect)
+          const names = [...new Set([...e.aliases, ...plan.requested])]
           setFleet((old) =>
             Object.fromEntries(
-              [...new Set([...e.aliases, ...connected.current])].map((name) => [
+              names.map((name) => [
                 name,
                 Object.hasOwn(old, name) ? old[name] : { name, status: 'offline', rows: [] },
               ]),
             ),
           )
+          // Decide startup once, before asking for offline history. Config
+          // refresh and a return from DEMO must never start a new session.
+          if (first && !o.demo) {
+            if (plan.autoReconnect && batch('restore')) break
+            send('recent', { hours: o.hours })
+          }
+          setSummary(plan.state())
           break
+        }
         case 'sample': {
           const s = e.sample
-          if (!connected.current.has(s.host) || o.demo) return
+          if (!plan.requested.has(s.host) || o.demo) return
+          if (plan.sample(s.host)) pump()
           const w = watchers.current.get(s.host) ?? new Watcher()
           watchers.current.set(s.host, w)
           alerts(w.sample(s, o.rules))
@@ -149,11 +231,13 @@ export function useSources(options: Options) {
         }
         case 'status':
           // Ignore delayed disconnects after a reconnect, and late callbacks after stopping.
-          const requested = connected.current.has(e.host)
+          const requested = plan.requested.has(e.host)
           if (e.status === 'offline' ? requested : !requested) return
-          if (e.status === 'error' && e.retrying === false) connected.current.delete(e.host)
-          if (e.status === 'error')
+          if (e.status === 'error') {
+            plan.failed(e.host, e.retrying !== false)
+            pump()
             alerts(watchers.current.get(e.host)?.lost(e.host, Date.now(), o.rules) ?? [])
+          }
           update(e.host, (h) => ({
             status: e.status,
             error: e.error,
@@ -228,7 +312,7 @@ export function useSources(options: Options) {
     }
     send('ready')
     const tick = setInterval(() => {
-      if (!connected.current.size) return
+      if (!plan.requested.size) return
       const now = Date.now()
       setFleet((old) => {
         let next = old
@@ -286,6 +370,7 @@ export function useSources(options: Options) {
     visible,
     loading,
     connect,
+    connections,
     clear: () => setAlarms([]),
   }
 }

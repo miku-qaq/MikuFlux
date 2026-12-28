@@ -106,6 +106,7 @@ function App() {
     loading,
     archive,
     connect: switchConnection,
+    connections,
     clear,
   } = useSources({
     demo,
@@ -117,6 +118,10 @@ function App() {
     range,
     archiveEnd,
     clip,
+    hours: cfg.hours,
+    onBatch() {
+      navigate('overview')
+    },
     recent(host, ts) {
       if (!opening.current || !host || !Number.isFinite(ts)) return
       opening.current = false
@@ -187,6 +192,7 @@ function App() {
   const fleetView = page === 'overview' || page === 'alerts'
   const headerLive = fleetView || live
   const headerSample = fleetView ? host?.sample : sample
+  const dialing = host ? host.status === 'connecting' : !active.length && connections.pending > 0
   const small = width < 1150
   const narrow = width < 1020
   const mini = collapsed ?? small
@@ -416,9 +422,6 @@ function App() {
   useEffect(() => {
     send('config', { lang, hours: cfg.hours, mb: cfg.mb, background: cfg.background })
   }, [lang, cfg.hours, cfg.mb, cfg.background])
-  useEffect(() => {
-    if (native) send('recent', { hours: cfg.hours })
-  }, [])
   const lastMenu = useRef('')
   useEffect(() => {
     if (!native) return
@@ -625,7 +628,21 @@ function App() {
         }
       >
         <Sidebar
-          {...{ lang, demo, name, page, hosts, mini, small, collapse, navigate, pick, mode, prefs }}
+          {...{
+            lang,
+            demo,
+            name,
+            page,
+            hosts,
+            mini,
+            small,
+            collapse,
+            navigate,
+            pick,
+            mode,
+            prefs,
+            connections,
+          }}
           alarmCount={alarms.length}
         />
         {small && !mini && <div className="shade" onClick={() => collapse(true)} />}
@@ -698,7 +715,7 @@ function App() {
             <div
               className={
                 'live-indicator ' +
-                (trace || !headerLive
+                (trace || !headerLive || dialing
                   ? 'paused'
                   : (host && !headerSample) || !active.length || unavailable
                     ? 'down'
@@ -722,19 +739,21 @@ function App() {
                     : z
                       ? '已暂停'
                       : 'Paused'
-                  : unavailable
-                    ? z
-                      ? '无设备'
-                      : 'No GPU'
-                    : host && !headerSample
-                      ? statusText(host.status, lang)
-                      : active.length
-                        ? z
-                          ? '实时'
-                          : 'Live'
-                        : z
-                          ? '未连接'
-                          : 'Offline'}
+                  : dialing
+                    ? statusText('connecting', lang)
+                    : unavailable
+                      ? z
+                        ? '无设备'
+                        : 'No GPU'
+                      : host && !headerSample
+                        ? statusText(host.status, lang)
+                        : active.length
+                          ? z
+                            ? '实时'
+                            : 'Live'
+                          : z
+                            ? '未连接'
+                            : 'Offline'}
             </div>
             {!trace && (
               <>
@@ -1021,7 +1040,7 @@ function App() {
                       </>
                     ) : page === 'overview' ? (
                       <Overview
-                        {...{ hosts, lang, demo, pick }}
+                        {...{ hosts, lang, demo, pick, connections }}
                         connect={(n, on) => {
                           connect(n, on)
                           if (on) pick(n)
@@ -1086,7 +1105,7 @@ function App() {
         </main>
         {showPrefs && (
           <Preferences
-            {...{ cfg, change, count, demo }}
+            {...{ cfg, change, count, demo, connections }}
             close={() => prefs(false)}
             setCount={(n) => {
               setCount(n)

@@ -20,6 +20,7 @@ import { native, send } from './desktop'
 import { summary, fmt, online } from './model'
 import { Icon, MiniBars, statusText } from './ui'
 import type { Host, Lang } from './types'
+import type { ConnectionControls } from './ConnectionControls'
 export const nav = [
   ['overview', '总览', 'Overview', LayoutDashboard],
   ['twin', '数字孪生', 'Digital Twin', Box],
@@ -40,6 +41,7 @@ type Props = {
   mini: boolean
   small: boolean
   alarmCount: number
+  connections: ConnectionControls
   collapse: (v: boolean) => void
   navigate: (v: Page) => void
   pick: (host: string) => void
@@ -55,6 +57,7 @@ export default function Sidebar({
   mini,
   small,
   alarmCount,
+  connections,
   collapse,
   navigate,
   pick,
@@ -65,6 +68,7 @@ export default function Sidebar({
     cluster = !name,
     active = hosts.filter(online).length,
     all = z ? '所有服务器' : 'All Servers'
+  const { restoreCount, pending, queued } = connections
   const chosen = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     chosen.current?.scrollIntoView({ block: 'nearest' })
@@ -109,6 +113,15 @@ export default function Sidebar({
       </nav>
       <div className="servers-title">
         <span>{z ? '服务器' : 'SERVERS'}</span>
+        {!mini && !demo && page !== 'overview' && (pending > 0 || restoreCount > 0) && (
+          <button
+            className="quick-restore"
+            onClick={() => (pending ? navigate('overview') : connections.start('restore'))}
+            title={pending ? (z ? '查看连接进度' : 'View connections') : connections.remembered.join(' · ')}
+          >
+            {pending ? (z ? '连接中 ' : 'Pending ') + pending : (z ? '恢复上次 ' : 'Restore ') + restoreCount}
+          </button>
+        )}
         {!demo && (
           <Icon
             icon={RefreshCw}
@@ -150,7 +163,9 @@ export default function Sidebar({
                 </div>
               ) : (
                 <div>
-                  <span>{statusText(h.status, lang)}</span>
+                  <span>
+                    {queued.includes(h.name) ? (z ? '排队中' : 'Queued') : statusText(h.status, lang)}
+                  </span>
                 </div>
               )}
             </button>
@@ -207,7 +222,7 @@ export default function Sidebar({
       <div className="foot">
         <i className={'dot ' + (active ? 'online' : 'offline')} />
         <span>{demo ? (z ? '模拟数据' : 'Simulation') : active + (z ? ' 台已连接' : ' online')}</span>
-        <small>v0.14.0</small>
+        <small>v0.15.0</small>
       </div>
     </aside>
   )

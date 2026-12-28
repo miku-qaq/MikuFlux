@@ -41,7 +41,7 @@ export type Event =
   | StreamMessage
   | { type: 'training'; id: number; result: TrainingResult }
   | { type: 'recent'; host: string; ts: number }
-  | { type: 'aliases'; aliases: string[] }
+  | { type: 'aliases'; aliases: string[]; remembered?: string[]; autoReconnect?: boolean }
   | {
       type: 'status'
       host: string

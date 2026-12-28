@@ -63,11 +63,17 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
   private var systemAppearance: String?
   private var appearanceObserver: NSKeyValueObservation?
   private var appearanceBootstrap: WKUserScript?
+  #if QA
+    private let connectionMemory = ConnectionMemory(defaults: nil)
+  #else
+    private let connectionMemory = ConnectionMemory(defaults: .standard)
+  #endif
   private lazy var stream = TraceStream(
     probe: Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/trace_stream.py"),
     emit: { [weak self] e in self?.send(e) })
   private lazy var collector = Collector { [weak self] event in
     guard let self else { return }
+    self.connectionMemory.observe(event)
     if let sample = event["sample"] as? Object {
       self.withStore { try $0.append(sample) }
     }
@@ -286,6 +292,7 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     stream.stop()
     collector.stopAll()
+    connectionMemory.resetSessions()
     updateMenus(.empty)
     webView.reload()
   }
@@ -329,7 +336,11 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
     #endif
     switch type {
     case "ready":
-      send(["type": "aliases", "aliases": collector.aliases()])
+      send(connectionMemory.aliases(collector.aliases()))
+    case "autoReconnect":
+      connectionMemory.setAutoReconnect(data["enabled"])
+    case "forgetHost":
+      connectionMemory.forget(host)
     case "traceStart":
       guard let id = data["id"] as? Int, id > 0 else { return }
       stream.start(host: host, id: id)
@@ -382,8 +393,12 @@ final class Delegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
         window.performDrag(with: event)
       }
     case "fullscreen": window.toggleFullScreen(nil)
-    case "connect": collector.connect(host, interval: data["interval"] as? Int ?? 1, hints: data["jobHints"] as? Bool ?? true)
-    case "disconnect": collector.disconnect(host)
+    case "connect":
+      connectionMemory.requested(host)
+      collector.connect(host, interval: data["interval"] as? Int ?? 1, hints: data["jobHints"] as? Bool ?? true)
+    case "disconnect":
+      connectionMemory.forget(host, preserveMemory: data["preserveMemory"] as? Bool == true)
+      collector.disconnect(host)
     case "config":
       background = data["background"] as? Bool ?? false
       if let l = data["lang"] as? String, l != lang {
