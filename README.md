@@ -1,5 +1,9 @@
 # MikuFlux
 
+[访问官网](https://miku-qaq.github.io/MikuFlux/) · [ChatGPT Sites](https://mikuflux.mirena125194847.chatgpt.site/) · [在线体验](https://miku-qaq.github.io/MikuFlux/demo/) · [下载 macOS 版](https://github.com/miku-qaq/MikuFlux/releases/latest/download/MikuFlux.dmg) · [版本记录与校验文件](https://github.com/miku-qaq/MikuFlux/releases)
+
+桌面版支持 Apple Silicon 和 macOS 14 及以上。目前提供本地签名、未经 Apple 公证的安装包，首次启动时可能被 macOS 拦截。Windows 和 Linux 桌面版待开发。官网与桌面端在本仓库一起维护，构建和更新步骤见 [website](website/README.md)。
+
 MikuFlux 在 macOS 上用交互式三维视图展示远程服务器的 GPU、互联关系和训练进程。拖动时间线能同时查看芯片活动、显存、接口流量和进程。在训练追踪中，可以对照同一时刻的设备采样和算子事件，查看前向、反向、参数更新、MoE 的 Token 分发、流水线微批和张量并行归约。把事件与采样保存为[联合记录](docs/trace-hardware.md)后，断开服务器也能回放。原始开发任务书保存在 [SPEC.md](SPEC.md)。
 
 **直接观察已经在跑的任务**。在桌面版选择 SSH 别名，点击「连接」或「连接实时」。发现可识别的模型参数、进度或 PyTorch 线程标记时，MikuFlux 自动打开「任务孪生」。无需修改训练代码、安装依赖或重启任务。启动时显示的「历史实测」来自本机缓存，连接后才会跟随远端。

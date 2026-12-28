@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
+    "website": "npm run build && node website/build.mjs",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "app": "bash scripts/build.sh",
     "dmg": "bash scripts/build.sh --dmg",

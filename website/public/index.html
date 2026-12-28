@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#06090d" />
+    <title>MikuFlux · GPU 监控与训练回放</title>
+    <meta name="description" content="用 MikuFlux 在 Mac 上监控远程 GPU、探索三维硬件拓扑，沿时间线回放模型训练。在线体验并下载 macOS 版。" />
+    <meta property="og:title" content="MikuFlux · GPU 监控与训练回放" />
+    <meta property="og:description" content="让每一步训练，清晰可见。在浏览器体验三维数字孪生，或下载 macOS 桌面版。" />
+    <meta property="og:image" content="https://miku-qaq.github.io/MikuFlux/img/processor.webp" />
+    <meta property="og:type" content="website" />
+    <link rel="icon" href="./logo.svg" />
+    <link rel="preload" as="image" href="./img/processor.webp" />
+    <link rel="stylesheet" href="./style.css" />
+    <script defer src="./site.js"></script>
+  </head>
+  <body>
+    <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="apple" viewBox="0 0 24 24">
+        <path fill="currentColor" stroke="none" d="M17.1 12.8c-.03-2.75 2.25-4.08 2.36-4.15-1.29-1.88-3.3-2.14-4.01-2.17-1.7-.17-3.33 1.02-4.2 1.02-.88 0-2.22-1-3.66-.96-1.89.03-3.65 1.1-4.62 2.79-1.98 3.43-.5 8.5 1.4 11.28.94 1.36 2.04 2.87 3.52 2.81 1.41-.06 1.94-.91 3.65-.91 1.69 0 2.18.91 3.66.88 1.52-.02 2.48-1.37 3.41-2.74a12.17 12.17 0 0 0 1.56-3.22c-.04-.02-3.04-1.16-3.07-4.63zM14.32 4.66c.78-.95 1.32-2.25 1.17-3.56-1.12.05-2.5.75-3.31 1.69-.72.83-1.36 2.17-1.2 3.44 1.25.1 2.53-.64 3.34-1.57z"/>
+      </symbol>
+      <symbol id="github" viewBox="0 0 24 24">
+        <path fill="currentColor" stroke="none" d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.59.11.8-.25.8-.56v-2.2c-3.26.7-3.94-1.38-3.94-1.38-.53-1.35-1.3-1.71-1.3-1.71-1.06-.73.08-.72.08-.72 1.18.08 1.8 1.21 1.8 1.21 1.04 1.79 2.73 1.27 3.4.97.1-.75.4-1.27.74-1.56-2.6-.3-5.34-1.3-5.34-5.79 0-1.28.46-2.32 1.21-3.14-.12-.3-.52-1.49.12-3.1 0 0 .98-.32 3.22 1.2a11.1 11.1 0 0 1 5.86 0c2.24-1.52 3.22-1.2 3.22-1.2.64 1.61.24 2.8.12 3.1a4.5 4.5 0 0 1 1.21 3.14c0 4.5-2.74 5.48-5.35 5.77.42.37.79 1.07.79 2.16v3.25c0 .31.21.68.8.56A11.7 11.7 0 0 0 12 .6Z"/>
+      </symbol>
+      <symbol id="windows" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 2h9v9H2zm11 0h9v9h-9zM2 13h9v9H2zm11 0h9v9h-9z"/></symbol>
+      <symbol id="terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+      <symbol id="play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path fill="currentColor" stroke="none" d="M10 7.7a.6.6 0 0 0-.9.53v7.54a.6.6 0 0 0 .9.53l6.25-3.77a.62.62 0 0 0 0-1.06Z"/></symbol>
+      <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.1" ry="9.5"/><path d="M2.5 12h19"/></symbol>
+      <symbol id="box" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></symbol>
+      <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+      <symbol id="route" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2.75"/><circle cx="18.5" cy="5" r="2.75"/><circle cx="18.5" cy="19" r="2.75"/><path d="M8 12c6 0 2-7 8-7M8 12c6 0 2 7 8 7"/></symbol>
+      <symbol id="host" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></symbol>
+      <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/></symbol>
+      <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+      <symbol id="menu" viewBox="0 0 24 24"><path d="M3 7h18M3 17h18"/></symbol>
+    </svg>
+    <header>
+      <div class="wrap bar">
+        <a href="#overview" class="brand"><img src="./logo.svg" alt="" width="36" height="36" />MikuFlux</a>
+        <nav id="nav" aria-label="主导航" data-label-en="Main navigation">
+          <a href="#overview" aria-current="location" data-en="Overview">概览</a>
+          <a href="#features" data-en="Features">功能预览</a>
+          <a href="#downloads" data-en="Download">下载</a>
+          <a href="#faq" data-en="FAQ">常见问题</a>
+        </nav>
+        <div class="tools">
+          <button id="language" class="bare" aria-label="Switch to English"><svg><use href="#globe"/></svg><span>EN</span></button>
+          <a class="repo" href="https://github.com/miku-qaq/MikuFlux" target="_blank" rel="noopener" aria-label="GitHub"><svg><use href="#github"/></svg><span>GitHub</span></a>
+          <button id="toggle" class="bare" aria-controls="nav" aria-expanded="false" aria-label="菜单" data-label-en="Menu"><svg><use href="#menu"/></svg></button>
+        </div>
+      </div>
+    </header>
+    <main>
+      <section id="overview" class="hero">
+        <div class="wrap stage">
+          <div class="copy">
+            <a class="release" href="https://github.com/miku-qaq/MikuFlux/releases/tag/v{{version}}" target="_blank" rel="noopener">
+              <i></i>v{{version}}<span data-en="Release notes">更新日志</span>
+            </a>
+            <h1>Miku<span>Flux</span></h1>
+            <p class="lead" data-en="See training, step by step.">看见每一步训练</p>
+            <p class="intro" data-en="Monitor remote GPUs on your Mac. Explore hardware in 3D and replay model training along a single timeline.">在 Mac 上实时监控远程 GPU 集群。
+探索三维拓扑，逐步回放模型训练。</p>
+            <div class="actions">
+              <a class="button primary" href="./downloads/{{version}}/MikuFlux.dmg" download="MikuFlux.dmg" data-download><svg><use href="#apple"/></svg><span data-en="Download for Mac">下载 macOS 版</span></a>
+              <a class="button secondary" href="./demo/" data-try><svg><use href="#play"/></svg><span data-en="Live demo">在线体验</span></a>
+            </div>
+            <div class="requirements">macOS 14+ <b>·</b> Apple Silicon <b>·</b> {{size}} <button class="bare" data-install data-en="Install guide">安装说明</button></div>
+          </div>
+          <div class="art" aria-hidden="true">
+            <img src="./img/processor.webp" alt="" width="1536" height="1024" fetchpriority="high" />
+            <div class="light"></div>
+          </div>
+        </div>
+      </section>
+      <section id="features" class="wrap showcase" aria-label="功能预览" data-label-en="Product tour">
+        <div class="views" role="group" aria-label="选择预览" data-label-en="Select a view">
+          <button aria-pressed="true" data-view="0"><svg><use href="#box"/></svg><span data-en="Digital twin">数字孪生</span></button>
+          <button aria-pressed="false" data-view="1"><svg><use href="#pulse"/></svg><span data-en="Training replay">训练回放</span></button>
+          <button aria-pressed="false" data-view="2"><svg><use href="#route"/></svg><span data-en="MoE routing">MoE 路由</span></button>
+          <button aria-pressed="false" data-view="3"><svg><use href="#host"/></svg><span data-en="Cluster">集群总览</span></button>
+        </div>
+        <figure>
+          <button class="screen" aria-label="放大查看界面" data-label-en="Enlarge screenshot">
+            <img width="1540" height="930" id="preview" src="./img/logical-peers.png" alt="查看四张 GPU 的逻辑拓扑与互联路径" />
+            <span><svg><use href="#expand"/></svg></span>
+          </button>
+          <figcaption aria-live="polite">
+            <div>
+              <h2 id="feature-title">沿着连线，找到每张卡的位置</h2>
+              <p id="feature-text">选中一张 GPU，查看它与 CPU、PCIe 总线和其他卡的连接关系。图中为四卡模拟数据。</p>
+            </div>
+            <a class="text-link" id="guide" href="https://github.com/miku-qaq/MikuFlux#从整机查看训练过程" target="_blank" rel="noopener" data-en="Read the guide">阅读使用指南</a>
+          </figcaption>
+        </figure>
+      </section>
+      <section class="band" id="downloads">
+        <div class="wrap split">
+          <div>
+            <h2 data-en="Get MikuFlux">下载 MikuFlux</h2>
+            <p class="support" data-en="Connect to your servers over SSH, or try the built-in training examples offline.">通过 SSH 连接服务器，也可以离线体验内置的训练样例。</p>
+            <a class="text-link" href="https://github.com/miku-qaq/MikuFlux/releases" target="_blank" rel="noopener" data-en="Release history">查看版本记录</a>
+          </div>
+          <div class="platforms">
+            <div class="platform">
+              <svg><use href="#apple"/></svg>
+              <div><h3>macOS <small>v{{version}}</small></h3><p>Apple Silicon · macOS 14+</p></div>
+              <a class="button primary compact" href="./downloads/{{version}}/MikuFlux.dmg" download="MikuFlux.dmg" data-download data-en="Download .dmg">下载 .dmg</a>
+            </div>
+            <div class="unsigned"><span data-en="Local signature only. Not notarized by Apple.">本地签名，未经 Apple 公证。</span><button class="bare text-link" data-install data-en="Installation &amp; SHA-256">安装与校验</button></div>
+            <div class="platform"><svg><use href="#windows"/></svg><h3>Windows</h3><span class="soon" data-en="Planned">待开发</span></div>
+            <div class="platform"><svg><use href="#terminal"/></svg><h3>Linux</h3><span class="soon" data-en="Planned">待开发</span></div>
+          </div>
+        </div>
+      </section>
+      <section class="wrap split" id="faq">
+        <div><h2 data-en="Common questions">常见问题</h2>
+        <a href="https://github.com/miku-qaq/MikuFlux/issues" target="_blank" rel="noopener" class="text-link" data-en="Report an issue on GitHub">在 GitHub 反馈问题</a></div>
+        <div class="questions">
+          <details><summary data-en="Can I try it without a GPU server?">没有 GPU 服务器，可以体验吗？</summary>
+            <p data-en="Open the live demo in a WebGL 2 browser to explore simulated hardware. The Mac app also includes local recordings of mixture-of-experts training, tensor parallelism and pipeline parallelism.">可以。支持 WebGL 2 的浏览器能直接体验模拟集群。Mac 桌面版还内置了 MoE、张量并行和流水线并行的双进程训练记录，可以离线回放。</p>
+            <a class="text-link" href="./demo/" data-try data-en="Open live demo">打开在线体验</a></details>
+          <details><summary data-en="Why might macOS block the app?">为什么 macOS 可能提示无法验证开发者？</summary>
+            <p data-en="This build uses an ad hoc signature and has not been notarized by Apple. Check the source and SHA-256 before opening it. If in doubt, leave it closed.">当前安装包只使用本地签名，未经 Apple 公证。请先确认下载来源并核对 SHA-256。如果无法确认来源，请勿打开。</p>
+            <button class="text-link bare" data-install data-en="Installation &amp; SHA-256">查看安装与校验说明</button></details>
+          <details><summary data-en="Do I have to change my training code?">需要修改正在运行的训练程序吗？</summary>
+            <p data-en="Hardware monitoring uses a read-only probe over SSH. The host needs Python 3.6+ and device management tools. Layer-by-layer replay requires matching log entries or an imported trace.">查看硬件负载不用改训练代码。桌面端通过 SSH 运行只读探针，远端需要已有 Python 3.6+ 和设备管理工具。要逐层回放训练，还需要有对应的日志记录或导入算子追踪文件。</p></details>
+          <details><summary data-en="Where is monitoring history stored?">监控记录保存在哪里？</summary>
+            <p data-en="The Mac app keeps samples locally, with default limits of 24 hours and 512 MiB. Exported recordings may contain device IDs, user names and task information. Check them before sharing.">采样历史保存在你的 Mac 上，默认最多保留 24 小时、512 MiB。导出的记录可能包含设备标识、用户名和任务信息，分享前请先检查。</p></details>
+        </div>
+      </section>
+    </main>
+    <footer><div class="wrap bar">
+      <a href="#overview" class="brand"><img src="./logo.svg" width="28" height="28" alt="" />MikuFlux</a>
+      <a href="https://github.com/miku-qaq/MikuFlux#直接使用" target="_blank" rel="noopener" data-en="Documentation">使用文档</a>
+      <a href="https://github.com/miku-qaq/MikuFlux/releases" target="_blank" rel="noopener" data-en="Releases">版本记录</a>
+      <a href="https://github.com/miku-qaq/MikuFlux" target="_blank" rel="noopener">GitHub</a>
+    </div></footer>
+    <dialog id="install" aria-labelledby="install-title">
+      <div class="dialog-bar"><h2 id="install-title" data-en="Installing MikuFlux">安装 MikuFlux</h2><button class="dismiss" aria-label="关闭" data-label-en="Close"><svg><use href="#close"/></svg></button></div>
+      <p>v{{version}} · Apple Silicon · macOS 14+ · {{size}}</p>
+      <p data-en="This build is signed locally, without a Developer ID or Apple notarization. macOS may prevent it from launching. Only open files from a source you trust.">此版本使用本地签名，未使用 Developer ID，也未经 Apple 公证。macOS 首次启动时可能会拦截，请仅打开来源可信的安装包。</p>
+      <p data-en="Open MikuFlux.dmg and drag MikuFlux into Applications. To explore without a server, select Demo in the lower-left corner of the app.">打开 MikuFlux.dmg，将 MikuFlux 拖到「应用程序」。首次使用时，可以先点应用左下角的「演示」，无需连接服务器。</p>
+      <div class="checksum"><strong>SHA-256</strong><button id="copy" class="bare text-link" data-en="Copy">复制</button></div>
+      <code>{{sha256}}</code>
+      <p data-en="To verify the file, run this command in Terminal and compare the result with the value above.">在终端运行以下命令，核对结果是否与上方一致。</p>
+      <code>shasum -a 256 ~/Downloads/MikuFlux.dmg</code>
+      <div class="files"><a href="./downloads/{{version}}/MikuFlux.dmg.sha256" download="MikuFlux.dmg.sha256" data-en="Checksum file">下载校验文件</a><a href="https://github.com/miku-qaq/MikuFlux/releases/tag/v{{version}}" target="_blank" rel="noopener" data-en="GitHub mirror">GitHub 备用下载</a></div>
+    </dialog>
+    <dialog id="zoom" aria-label="界面大图" data-label-en="Screenshot">
+      <div class="dialog-bar"><span></span><button class="dismiss" aria-label="关闭" data-label-en="Close"><svg><use href="#close"/></svg></button></div>
+      <div class="zoom-scroll"><img alt="" /></div>
+    </dialog>
+    <dialog id="demo" aria-label="在线体验" data-label-en="Live demo">
+      <div class="dialog-bar">
+        <strong data-en="Simulated GPUs">模拟集群</strong>
+        <div class="cards"><button aria-pressed="false">2</button><button aria-pressed="true">4</button><button aria-pressed="false">8</button><button aria-pressed="false">16</button><span data-en="GPUs">卡</span></div>
+        <a class="text-link" href="./demo/" target="_blank" rel="noopener" data-en="New tab">独立窗口</a>
+        <button class="dismiss" aria-label="关闭" data-label-en="Close"><svg><use href="#close"/></svg></button>
+      </div>
+      <div class="viewport"></div>
+      <p data-en="Simulated data only. Drag to rotate or scrub the timeline. On a phone, rotate to landscape for a wider view.">仅使用模拟数据。拖动芯片视图旋转，拖动时间线回看。手机横屏体验更佳。</p>
+    </dialog>
+  </body>
+</html>
