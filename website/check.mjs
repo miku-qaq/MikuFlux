@@ -35,6 +35,24 @@ try {
     assert(await chip.isVisible())
     assert.equal(await chip.locator('use[href="#mf-bank"]').count(), 6)
     assert.equal(await chip.evaluate((svg) => svg.getAnimations({ subtree: true }).length), 0)
+    assert(await $('.rim-light').isHidden())
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await chip.locator('.beam').first().waitFor()
+    // Check interpolation within a cycle, since a running animation can still be visually static.
+    const offsets = await chip.locator('.beam').evaluateAll((beams) =>
+      beams.map((beam) => {
+        const [animation] = beam.getAnimations()
+        const { delay, duration } = animation.effect.getTiming()
+        animation.pause()
+        return [0.2, 0.3].map((fraction) => {
+          animation.currentTime = delay + duration * (1 + fraction)
+          return parseFloat(getComputedStyle(beam).strokeDashoffset)
+        })
+      }),
+    )
+    assert.equal(offsets.length, 3)
+    for (const [start, end] of offsets) assert(Math.abs(start - end - 10) < 0.01)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
 
     await $('.status-options button:nth-child(3)').tap()
     assert.equal(await $('.menu-reading span').textContent(), 'GPU 26%')

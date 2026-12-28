@@ -8,6 +8,13 @@ const slides = all('[data-view]')
 const labels = (zh, english) => (en ? english : zh)
 const preview = $('#preview')
 const root = document.documentElement
+// Stop repainting the SVG when visitors scroll down to the demo or downloads.
+const chip = $('.package')
+if (chip && 'IntersectionObserver' in window) {
+  new IntersectionObserver(([entry]) => {
+    chip.classList.toggle('paused', !entry.isIntersecting)
+  }).observe(chip)
+}
 const modes = all('[data-mode]')
 const views = [
   {

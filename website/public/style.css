@@ -449,6 +449,10 @@ h1 span {
   aspect-ratio: 3 / 2;
 }
 .package {
+  --signal: #00ac9e;
+  --spark: #eeffff;
+  --light-period: 6.7s;
+  --phase: -1.2s;
   --recess: #0e4747;
   --guide: #94a8b2;
   --lid-a: #f6f9fb;
@@ -466,6 +470,8 @@ h1 span {
   overflow: visible;
 }
 :root[data-theme='dark'] .package {
+  --signal: #28edd4;
+  --spark: #f6fffe;
   --recess: #0a1c24;
   --guide: #69808d;
   --lid-a: #52616d;
@@ -479,10 +485,14 @@ h1 span {
 }
 /* Move only the loose parts, leaving the board planted on the page. */
 .package .lid {
+  --light-period: 5.8s;
+  --phase: -3.6s;
   --rise: -12px;
   --start: 54px;
 }
 .package .die {
+  --light-period: 5.8s;
+  --phase: -1.6s;
   --rise: -5px;
   --start: 27px;
 }
@@ -492,6 +502,72 @@ h1 span {
 }
 .package .guides {
   animation: register 0.35s 0.25s backwards;
+}
+.rim-light,
+.traces {
+  stroke: var(--signal);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.rim-light {
+  filter: drop-shadow(0 0 2.6px var(--signal));
+}
+.rim-light path {
+  /* Explicit units keep Chromium interpolating the calculated dash offsets. */
+  stroke-dasharray: var(--tail) calc(100px - var(--tail));
+  animation: flow var(--light-period) linear var(--phase) infinite;
+}
+.rim-light .wake {
+  --tail: 21px;
+  stroke-width: 3.5;
+  opacity: 0.38;
+}
+.rim-light .beam {
+  --tail: 13px;
+  stroke-width: 2.6;
+}
+.rim-light .tip {
+  --tail: 6px;
+  stroke-width: 1.6;
+  stroke: var(--spark);
+}
+/* Each dash ends at the same point, from the fading tail to the bright tip. */
+@keyframes flow {
+  from {
+    stroke-dashoffset: var(--tail);
+  }
+  to {
+    stroke-dashoffset: calc(var(--tail) - 100px);
+  }
+}
+.traces > path {
+  opacity: 0.2;
+  stroke-width: 1;
+}
+.traces use {
+  stroke-width: 1.8;
+  stroke-dasharray: 13 106;
+  animation: propagate 6.7s linear -1.8s infinite;
+}
+.traces use:last-child {
+  animation-delay: -3.4s;
+}
+@keyframes propagate {
+  to {
+    stroke-dashoffset: -238;
+  }
+}
+.core-pulse {
+  opacity: 0.04;
+  animation: breathe 5s ease-in-out infinite;
+}
+@keyframes breathe {
+  50% {
+    opacity: 0.36;
+  }
+}
+.package.paused :is(.rim-light path, .traces use, .core-pulse) {
+  animation-play-state: paused;
 }
 @keyframes register {
   from {
@@ -1523,6 +1599,9 @@ dialog .compact {
     width: min(132%, 615px);
     margin: -3px 0 20px;
   }
+  .traces {
+    transform: scaleX(0.91);
+  }
   .views {
     justify-content: space-between;
     gap: 0;
@@ -1855,6 +1934,11 @@ dialog .compact {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .rim-light,
+  .traces,
+  .core-pulse {
+    display: none;
+  }
   :root {
     scroll-behavior: auto;
   }

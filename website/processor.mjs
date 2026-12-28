@@ -15,7 +15,7 @@ const rect = (w, h, r, fill, attrs = '') =>
 
 // Draw the near faces as a single continuous strip. The corner chamfers are shared
 // by the top face, the side faces and the fine highlight on the machined edge.
-function plate(y, width, depth, cut, thickness, top, side, edge = '#ffffff55') {
+function plate(y, width, depth, cut, thickness, top, side, edge = '#ffffff55', lit = false) {
   const x = width / 2,
     z = depth / 2
   const corners = [
@@ -34,6 +34,25 @@ function plate(y, width, depth, cut, thickness, top, side, edge = '#ffffff55') {
   return `<g transform="translate(0 ${y})">
     <polygon points="${[...front, ...back].join(' ')}" fill="${paint(side)}"/>
     <polygon points="${face.join(' ')}" fill="${paint(top)}" stroke="${edge}" stroke-width=".72"/>
+    ${lit ? rimLight(face) : ''}
+  </g>`
+}
+
+// Keep the two moving highlights half a perimeter apart, even on chamfered corners.
+function rimLight(face) {
+  const outline = `M${face.join('L')}Z`
+  return `<g class="rim-light" fill="none">
+    ${['wake', 'beam', 'tip'].map((part) => `<path class="${part}" pathLength="200" d="${outline}"/>`).join('')}
+  </g>`
+}
+
+// The first part of each trace is hidden by the base.
+function traces() {
+  return `<g class="traces" fill="none">
+    <path id="mf-left-lines" d="M-200 300l-63-21h-42M-200 319l-51-17h-22l-20-10h-35M-164 342l-64 40h-41"/>
+    <path id="mf-right-lines" d="M204 301l53-33h21l19-12h21M213 316l43-27h40M186 342l63 21h29l24 8h18"/>
+    <use href="#mf-left-lines"/>
+    <use href="#mf-right-lines"/>
   </g>`
 }
 
@@ -145,6 +164,10 @@ function components() {
       <use href="#mf-traces" transform="scale(-1 1)"/>
     </g>
     <path id="mf-monogram" d="M3 27V12l6-4 11 11L31 8l6 4v15M10 31V19l10 10 10-10v12"/>
+    <radialGradient id="mf-pulse">
+      <stop stop-color="#6bffeb"/>
+      <stop offset="1" stop-color="#1deccd" stop-opacity="0"/>
+    </radialGradient>
     <linearGradient id="mf-shade" x1=".35" y1="0" x2=".62" y2=".89">
       <stop stop-color="#011924" stop-opacity=".83"/>
       <stop offset=".75" stop-color="#06323b" stop-opacity="0"/>
@@ -191,7 +214,7 @@ function base() {
       <path d="M-112 0H112" stroke="#5b7282" stroke-width="8" stroke-dasharray="2 4"/>
     </g>
     ${plate(307, 380, 306, 17, 2, '#89989c', 'gold')}
-    ${plate(296, 380, 306, 17, 11, 'frame', 'alloy', '#c1cdd1')}
+    ${plate(296, 380, 306, 17, 11, 'frame', 'alloy', '#c1cdd1', true)}
     ${plate(295, 365, 290, 14, 2, '#13252d', '#18272b', '#768990')}
     ${plate(294, 359, 284, 13, 2, 'board', '#1a2935', '#648185')}
     ${plane(
@@ -244,7 +267,7 @@ function die() {
       202,
       repeat(4, (i) => `<g transform="rotate(${90 * i})">${use('socket-edge')}</g>`),
     )}
-    ${plate(195, 194, 194, 4, 7, '#203a43', 'alloy', '#d4eeee')}
+    ${plate(195, 194, 194, 4, 7, '#203a43', 'alloy', '#d4eeee', true)}
     ${plane(
       195,
       `
@@ -254,6 +277,7 @@ function die() {
       ${rect(179, 179, 0, 'shade')}
       <path d="M-90 -45h180M-90 45h180M-45 -90v180M45 -90v180" stroke="#134f54" stroke-width="3"/>
       <path d="M-90 0h180M0 -90v180" stroke="#14393e" stroke-width="5"/>
+      <circle class="core-pulse" r="88" fill="url(#mf-pulse)"/>
     `,
     )}
   `
@@ -262,7 +286,7 @@ function die() {
 function cap() {
   return `
     ${plate(116, 208, 208, 10, 4, '#324957', 'graphite', '#91acb2')}
-    ${plate(104, 214, 214, 11, 12, 'frame', 'cap-edge', '#e4eeee')}
+    ${plate(104, 214, 214, 11, 12, 'frame', 'cap-edge', '#e4eeee', true)}
     ${plate(101, 208, 208, 10, 3, 'ceramic', 'cap-edge', 'var(--lip)')}
     ${plane(
       101,
@@ -295,6 +319,7 @@ export function processor() {
   return `<svg class="package" viewBox="0 0 720 480" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <defs>${materials()}${components()}</defs>
     <g transform="translate(360)">
+      ${traces()}
       ${base()}
       <g class="guides">${guides()}</g>
       <g class="die">${die()}</g>
